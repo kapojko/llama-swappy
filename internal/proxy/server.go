@@ -26,7 +26,7 @@ import (
 const InfoPath = "/llama-swappy/info"
 
 // ModelsPath is the standard OpenAI model list endpoint; it reports the
-// configured models as id/name pairs.
+// enabled models as id/name pairs (disabled ones are hidden).
 const ModelsPath = "/v1/models"
 
 // UnloadPath is the control endpoint that unloads the currently loaded
@@ -162,8 +162,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid request: missing model field")
 		return
 	}
-	if _, ok := s.cfg.Models[req.Model]; !ok {
+	def, ok := s.cfg.Models[req.Model]
+	if !ok {
 		s.writeError(w, http.StatusNotFound, fmt.Sprintf("unknown model %q", req.Model))
+		return
+	}
+	if !def.IsEnabled() {
+		s.writeError(w, http.StatusForbidden, fmt.Sprintf("model %q is disabled", req.Model))
 		return
 	}
 	target, err := s.mgr.EnsureModel(req.Model)
@@ -197,10 +202,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // modelInfo is one configured model in the info response. Fields that
 // could not be derived (script missing, not text, flag absent) are
-// omitted.
+// omitted. Enabled always mirrors the config: true for an omitted or
+// `enabled: true` key, false for `enabled: false`.
 type modelInfo struct {
 	Key         string   `json:"key"`
 	Name        string   `json:"name"`
+	Enabled     bool     `json:"enabled"`
 	ContextSize int      `json:"contextSize,omitempty"`
 	Slots       int      `json:"slots,omitempty"`
 	MaxTokens   int      `json:"maxTokens,omitempty"`
@@ -262,7 +269,7 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 	sort.Strings(keys)
 	for _, key := range keys {
 		def := s.cfg.Models[key]
-		mi := modelInfo{Key: key, Name: def.Name, Input: modelInput(s.infos[key])}
+		mi := modelInfo{Key: key, Name: def.Name, Enabled: def.IsEnabled(), Input: modelInput(s.infos[key])}
 		mi.ContextSize = s.infos[key].ContextSize
 		mi.Slots = s.infos[key].Slots
 		mi.Reasoning = s.infos[key].Reasoning
@@ -341,11 +348,15 @@ type openAIModel struct {
 }
 
 // serveModels answers GET ModelsPath in the standard OpenAI list format
-// so generic clients can discover the configured models.
+// so generic clients can discover the usable models. Disabled models
+// (`enabled: false`) are hidden: listing a model the proxy would
+// refuse to load only invites 403s.
 func (s *Server) serveModels(w http.ResponseWriter) {
 	keys := make([]string, 0, len(s.cfg.Models))
-	for k := range s.cfg.Models {
-		keys = append(keys, k)
+	for k, m := range s.cfg.Models {
+		if m.IsEnabled() {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	data := make([]openAIModel, 0, len(keys))

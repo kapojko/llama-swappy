@@ -302,6 +302,48 @@ func TestEnsureModelUnknownKey(t *testing.T) {
 	}
 }
 
+func TestEnsureModelDisabledKey(t *testing.T) {
+	ts := readyBackend()
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatalf("parse test server url: %v", err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+	cfg := &config.Config{
+		GlobalTTL: 900,
+		StartPort: port,
+		Models: map[string]config.Model{
+			"m1": {Name: "Model One", Cmd: "cmd1", Proxy: "http://127.0.0.1:${PORT}"},
+		},
+	}
+	f := false
+	m1 := cfg.Models["m1"]
+	m1.Enabled = &f
+	cfg.Models["m1"] = m1
+	fs := &fakeStarter{}
+	m := New(cfg, Options{
+		Logger:       quietLogger(),
+		Out:          io.Discard,
+		Starter:      fs,
+		TTL:          time.Minute,
+		ReadyTimeout: 5 * time.Second,
+		PollInterval: 20 * time.Millisecond,
+		RestartDelay: time.Second,
+	})
+	defer m.Close()
+
+	if _, err := m.EnsureModel("m1"); err == nil {
+		t.Fatal("expected error for disabled model")
+	}
+	if fs.count() != 0 {
+		t.Errorf("handles = %d, want 0 (a disabled model must never start)", fs.count())
+	}
+}
+
 func TestSwapOutPrevious(t *testing.T) {
 	ts := readyBackend()
 	defer ts.Close()

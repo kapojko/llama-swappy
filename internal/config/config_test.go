@@ -306,6 +306,39 @@ backup:
 	}
 }
 
+func TestLoadModelEnabledFlag(t *testing.T) {
+	yaml := strings.Replace(validYAML, "    proxy: http://127.0.0.1:${PORT}\n  m2:",
+		"    proxy: http://127.0.0.1:${PORT}\n    enabled: false\n  m2:", 1)
+	c, err := Load(writeConfig(t, yaml))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Models["m1"].IsEnabled() {
+		t.Error("m1.IsEnabled() = true, want false (enabled: false)")
+	}
+	if !c.Models["m2"].IsEnabled() {
+		t.Error("m2.IsEnabled() = false, want true (key omitted)")
+	}
+}
+
+func TestModelIsEnabled(t *testing.T) {
+	f, tr := false, true
+	cases := []struct {
+		e    *bool
+		want bool
+	}{
+		{nil, true},   // key omitted -> enabled
+		{&tr, true},   // explicit enabled: true
+		{&f, false},   // explicit enabled: false
+	}
+	for _, tc := range cases {
+		m := Model{Enabled: tc.e}
+		if got := m.IsEnabled(); got != tc.want {
+			t.Errorf("IsEnabled(Enabled=%v) = %v, want %v", tc.e, got, tc.want)
+		}
+	}
+}
+
 func TestLoadMaxTokensOverride(t *testing.T) {
 	yaml := strings.Replace(validYAML, "    proxy: http://127.0.0.1:${PORT}\n  m2:",
 		"    proxy: http://127.0.0.1:${PORT}\n    maxTokens: 4096\n  m2:", 1)

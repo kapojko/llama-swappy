@@ -187,6 +187,9 @@ func (m *Manager) startLocked(key string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("model %q not found in config", key)
 	}
+	if !def.IsEnabled() {
+		return "", fmt.Errorf("model %q is disabled in config", key)
+	}
 	port := strconv.Itoa(m.cfg.StartPort)
 	proxyURL := def.ProxyURL(m.cfg.StartPort)
 	cmd := strings.ReplaceAll(def.Cmd, config.PortPlaceholder, port)

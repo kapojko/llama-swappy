@@ -16,8 +16,8 @@ proxy.Server            internal/proxy/server.go
    │  1. serve /llama-swappy/*, /v1/models itself; strip /llama prefix
    │     and whitelist-check the native endpoint
    │  2. parse body, read "model" field
-   │  3. unknown model  -> 404
-   │  4. mgr.EnsureModel(key)
+   │  3. unknown model  -> 404; disabled model (enabled: false) -> 403
+   │  4. mgr.EnsureModel(key)  (which also refuses disabled models)
    ▼
 model.Manager           internal/model/manager.go
    │  a. if key already loaded and running -> return proxy URL
@@ -198,14 +198,17 @@ endpoint itself (never proxied to a model; any other method gets 405):
   `idleSeconds`, `status` — `disabled` / `waiting` / `counting` /
   `initiated` / `failed` — `secondsLeft` while counting, `note` with
   the last blocked poweroff reason, `error` when the command
-  failed) and every configured model (`key`, `name`, `input` —
-  `["text"]`, plus `"image"` when the run script declares an image
-  reader — plus derived fields; `contextSize` is
+  failed) and every configured model (`key`, `name`, `enabled` —
+  always present, false when the model is configured with
+  `enabled: false` — `input` — `["text"]`, plus `"image"` when the run
+  script declares an image reader — plus derived fields; `contextSize` is
   the per-request context, `slots` the parallel slot count, both
   omitted when unknown). Intended for
   clients such as the pi agent to configure models automatically.
 - `GET /v1/models` — the standard OpenAI model list, so generic
-  OpenAI clients can discover the configured model keys.
+  OpenAI clients can discover the enabled model keys (models
+  configured with `enabled: false` are hidden — listing a model the
+  proxy would refuse to load only invites 403s).
 - `POST /llama-swappy/unload` — unloads the currently loaded model
   immediately (the same code path the idle unload uses; the proxy keeps
   running and the next request restarts the model). Answers with the
@@ -380,7 +383,15 @@ YAML with five top-level keys (see `example/llama-swap-config.yaml`):
 - `globalTTL` — idle seconds before unload
 - `startPort` — single port reused by whichever model is active; `${PORT}`
   in each model's `cmd` and `proxy` URL is substituted with it
-- `models` — map of model key -> `{name, cmd, proxy, maxTokens?}`
+- `models` — map of model key -> `{name, cmd, proxy, maxTokens?,
+  enabled?}`. `enabled?` is a `*bool`: an omitted key counts as
+  enabled, `enabled: false` keeps the model configured but never
+  loadable — the proxy rejects requests naming it with 403 (the
+  manager's start path refuses it as a second line of defense),
+  `GET /v1/models` hides it, and `/llama-swappy/info` keeps it in the
+  `models` array with `"enabled": false`. Its run script is still
+  parsed at startup (metadata) and still backed up. A config whose
+  models are all disabled is valid: the app starts and loads nothing.
 - `monitor` — optional `{enabled, logDir?, interval?, retentionDays?}`
   hardware monitoring section (see above)
 - `poweroff` — optional `{enabled, idleSeconds, command?}` idle poweroff

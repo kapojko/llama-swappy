@@ -63,6 +63,7 @@ GET /llama-swappy/info
     {
       "key": "qwen3.8-27b",
       "name": "Qwen3.8-27B",
+      "enabled": true,
       "contextSize": 36864,
       "slots": 4,
       "maxTokens": 18432,
@@ -80,6 +81,8 @@ GET /llama-swappy/info
   enabled (`secondsLeft` while counting, `note` explains the last
   blocked poweroff), `initiated` once the poweroff command ran, and
   `failed` (with `error`) when the command failed and counting stopped.
+- Each model is reported with `enabled` — the optional per-model
+  `enabled` config key, `true` when omitted (see "Config format").
 - Per-model fields are derived at startup by parsing the model's run
   script (or the `cmd` line itself when there is no wrapper script):
   `contextSize` from `-c`/`--ctx-size` (last uncommented occurrence),
@@ -96,7 +99,7 @@ GET /llama-swappy/info
   name, or on/off). Fields that could not be derived
   (script missing, not a text file, flag absent) are omitted.
 - `GET /v1/models` returns the standard OpenAI model list with the
-  configured model keys.
+  enabled model keys (models set to `enabled: false` are hidden).
 - `POST /llama-swappy/unload` unloads the currently loaded model
   immediately, without stopping the proxy (the next request restarts the
   model). The response reports which model was stopped:
@@ -331,13 +334,24 @@ models:
     name: "Qwen3.8-27B"
     cmd: env PORT=${PORT} /home/yury/run_qwen3.8_27b.sh
     proxy: http://127.0.0.1:${PORT}
+    # enabled: false   # optional; keeps the model configured but never
+                      # loadable (requests get 403, /v1/models hides it)
 ```
 
 `globalTTL`, `startPort`, `models` (with per-model `name`, `cmd`,
-`proxy` and optional `maxTokens`), the optional `monitor` section, the
-optional `poweroff` section and the optional `backup` section are
-supported. `${PORT}` in `proxy` is always replaced with
+`proxy` and optional `maxTokens` and `enabled`), the optional `monitor`
+section, the optional `poweroff` section and the optional `backup`
+section are supported. `${PORT}` in `proxy` is always replaced with
 `startPort` — the single active model always uses that port.
+
+A model's `enabled` key is optional and defaults to `true`: an omitted
+key (or `enabled: true`) means the model is usable, while
+`enabled: false` keeps the model in the config (its metadata is still
+parsed and reported as `"enabled": false` in `/llama-swappy/info`) but
+never lets it load — requests naming it are rejected with
+403 `"model <key> is disabled"` and it is hidden from
+`GET /v1/models`. A config where every model is disabled is still
+valid: the app starts, serves the endpoints and loads nothing.
 
 ### Run scripts on Unix (bash)
 
@@ -447,7 +461,9 @@ image reader when the real flag lives in the runner's own config, e.g.
   `<proxy>/health` until it is ready (timeout: 5 minutes). If the process
   exits during the wait (e.g. it failed to load), the start fails
   immediately instead of burning the timeout; the request gets a 503, and
-  the start is scheduled for an automatic retry (see below).
+  the start is scheduled for an automatic retry (see below). A request
+  naming a model configured with `enabled: false` is rejected with
+  403 `"model <key> is disabled"` before anything starts.
 - **Proxy**: the request is reverse-proxied to the model's `proxy` URL and
   streamed back.
 - **Idle unload**: if no requests arrive for `globalTTL` seconds, the model

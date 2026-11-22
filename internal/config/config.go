@@ -24,7 +24,16 @@ type Model struct {
 	// limit reported by /llama-swappy/info. Zero (the default) lets the
 	// app derive it from the run script / context size.
 	MaxTokens int `yaml:"maxTokens,omitempty"`
+	// Enabled is the optional per-model switch. An omitted key (nil)
+	// counts as enabled; an explicit `enabled: false` keeps the model
+	// in the config but never lets it load: requests for it are
+	// rejected with 403 and it is hidden from GET /v1/models.
+	Enabled *bool `yaml:"enabled,omitempty"`
 }
+
+// IsEnabled reports whether the model may be loaded: an omitted
+// `enabled` key counts as enabled.
+func (m Model) IsEnabled() bool { return m.Enabled == nil || *m.Enabled }
 
 // MonitorConfig is the optional hardware monitoring section (the
 // `monitor` key). It is fully opt-in: when it is absent or Enabled is

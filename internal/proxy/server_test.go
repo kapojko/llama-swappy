@@ -102,6 +102,13 @@ func newTestServer(t *testing.T, backend *httptest.Server, ttl time.Duration, in
 // newTestServerFull is newTestServer with an explicit poweroff counter
 // (nil = feature disabled).
 func newTestServerFull(t *testing.T, backend *httptest.Server, ttl time.Duration, infos map[string]inspect.Info, po *poweroff.Poweroff) (*Server, *model.Manager, *fakeStarter) {
+	return newTestServerMutated(t, backend, ttl, infos, po, nil)
+}
+
+// newTestServerMutated is newTestServerFull with an optional mutation of
+// the standard test config (m1 and m2, both enabled) applied before
+// the manager and server are wired; nil means the standard config.
+func newTestServerMutated(t *testing.T, backend *httptest.Server, ttl time.Duration, infos map[string]inspect.Info, po *poweroff.Poweroff, mutate func(*config.Config)) (*Server, *model.Manager, *fakeStarter) {
 	t.Helper()
 	u, err := url.Parse(backend.URL)
 	if err != nil {
@@ -118,6 +125,9 @@ func newTestServerFull(t *testing.T, backend *httptest.Server, ttl time.Duration
 			"m1": {Name: "Model One", Cmd: "cmd1", Proxy: "http://127.0.0.1:${PORT}"},
 			"m2": {Name: "Model Two", Cmd: "cmd2", Proxy: "http://127.0.0.1:${PORT}"},
 		},
+	}
+	if mutate != nil {
+		mutate(cfg)
 	}
 	fs := &fakeStarter{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -422,6 +432,9 @@ func TestInfoEndpointNoModelLoaded(t *testing.T) {
 	if m1["key"] != "m1" || m1["name"] != "Model One" {
 		t.Errorf("m1 = %v", m1)
 	}
+	if m1["enabled"] != true {
+		t.Errorf("m1.enabled = %v, want true (key omitted)", m1["enabled"])
+	}
 	if m1["contextSize"] != float64(36864) {
 		t.Errorf("m1.contextSize = %v, want 36864", m1["contextSize"])
 	}
@@ -620,6 +633,93 @@ func TestModelsEndpoint(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// disableModel flips one model of the test config to enabled: false.
+func disableModel(c *config.Config, key string) {
+	m := c.Models[key]
+	m.Enabled = boolPtr(false)
+	c.Models[key] = m
+}
+
+// TestProxyDisabledModel verifies that a request for a model configured
+// with enabled: false is rejected with 403 before anything starts, and
+// that enabled models are unaffected.
+func TestProxyDisabledModel(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+	srv, _, fs := newTestServerMutated(t, be, time.Minute, nil, nil, func(c *config.Config) {
+		disableModel(c, "m2")
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	resp := post(t, ts, `{"model":"m2"}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status = %d, body: %s", resp.StatusCode, body)
+	}
+	if fs.count() != 0 {
+		t.Errorf("handles = %d, want 0 (a disabled model must never start)", fs.count())
+	}
+
+	resp2 := post(t, ts, `{"model":"m1"}`)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("m1: status = %d, want 200", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+}
+
+// TestModelsEndpointHidesDisabled verifies that GET /v1/models does not
+// list a model configured with enabled: false.
+func TestModelsEndpointHidesDisabled(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+	srv, _, _ := newTestServerMutated(t, be, time.Minute, nil, nil, func(c *config.Config) {
+		disableModel(c, "m2")
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	code, body := getJSON(t, ts.URL+ModelsPath)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	data, ok := body["data"].([]any)
+	if !ok || len(data) != 1 {
+		t.Fatalf("data = %v, want 1 entry (m2 disabled)", body["data"])
+	}
+	if id := data[0].(map[string]any)["id"].(string); id != "m1" {
+		t.Errorf("data[0].id = %q, want m1", id)
+	}
+}
+
+// TestInfoEndpointReportsEnabled verifies that /llama-swappy/info keeps
+// disabled models in the models array but marks them enabled: false.
+func TestInfoEndpointReportsEnabled(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+	srv, _, _ := newTestServerMutated(t, be, time.Minute, nil, nil, func(c *config.Config) {
+		disableModel(c, "m2")
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	_, body := getJSON(t, ts.URL+InfoPath)
+	models, ok := body["models"].([]any)
+	if !ok || len(models) != 2 {
+		t.Fatalf("models = %v, want 2 entries", body["models"])
+	}
+	// Sorted by key: m1 first.
+	m1 := models[0].(map[string]any)
+	m2 := models[1].(map[string]any)
+	if m1["enabled"] != true {
+		t.Errorf("m1.enabled = %v, want true (key omitted)", m1["enabled"])
+	}
+	if m2["enabled"] != false {
+		t.Errorf("m2.enabled = %v, want false", m2["enabled"])
+	}
+}
 
 func TestMonitorEndpointDisabled(t *testing.T) {
 	be := backend(t)

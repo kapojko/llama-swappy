@@ -100,6 +100,9 @@ func run(ctx context.Context, cfgPath, listen string) error {
 	// the derived fields.
 	infos := make(map[string]inspect.Info, len(cfg.Models))
 	for key, m := range cfg.Models {
+		if !m.IsEnabled() {
+			log.Info("model disabled in config", "model", key)
+		}
 		info, err := inspect.Inspect(m.Cmd, cfg.StartPort)
 		if err != nil {
 			log.Warn("model metadata: parse failed", "model", key, "err", err)
