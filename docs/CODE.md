@@ -219,7 +219,8 @@ endpoint itself (never proxied to a model; any other method gets 405):
   newest sample), `avgMinute` (average of the in-memory ring, last 60s),
   `maxDay` and `maxWeek` (maxima over today's log file / the last seven
   files; omitted when logging is not configured or holds no samples
-  yet), and `historyAvailable`.
+  yet), `fanDay` and `fanWeek` (per-GPU fan statistics over the same
+  windows, see Hardware monitoring) and `historyAvailable`.
 - `POST /llama/<path>` — forwards select native llama-server endpoints
   (`tokenize`, `detokenize`, `apply-template`) to the target model's
   llama-server with the prefix stripped; the whitelist is the
@@ -285,16 +286,24 @@ construction — `newGPUSources`/`newSystemSource`/`newNVMeSource`):
   (its `used` field matches nvidia-smi's `memory.used`; the v1 struct
   is `{total, free, used}` and its `used` also counts driver-reserved
   memory) with a v1 fallback for older drivers. NVML reports fan speed
-  in percent (no RPM query exists), hence `fanPct` vs the AMD `fanRpm`.
+  in percent (no RPM query exists), hence `fanPct` vs the AMD `fanRpm`;
+  the device UUID is the GPU's stable identity.
 - `gpu_amd_linux.go` — AMD via sysfs on Linux, ported from
   strata-monitor.sh: the amdgpu hwmon temperatures (edge/junction/mem),
-  fan RPM, microwatt power, `gpu_busy_percent`, `mem_info_vram_*` and
+  fan RPM, the commanded fan duty (`pwm1`, as percent — next to the
+  tachometer it is the curve-adherence witness: in manual curve mode
+  the duty is a static function of the junction temperature),
+  microwatt power, `gpu_busy_percent`, `mem_info_vram_*` and
   the `pp_dpm_*` clock tables are plain file reads — deliberately not
   `amd-smi` (whose multi-query SMU access correlates with the wedge
-  documented in the amdgpu-stuck-watchdog README). The `temp1_input`
-  canary rules inherited from strata: when it fails, every GPU field
-  of that card is omitted (a dead SMU costs one blocked read, not
-  eight). Only vendor `0x1002` cards are watched.
+  documented in the amdgpu-stuck-watchdog README). The card's stable
+  identity is the amdgpu `unique_id` serial when the card exposes
+  one, else the PCI slot address — both survive DRM renumbering
+  (a sibling GPU failing to init shifts the cardN numbers; the slot
+  does not move). The `temp1_input` canary rules inherited from
+  strata: when it fails, every GPU field of that card is omitted (a
+  dead SMU costs one blocked read, not eight). Only vendor `0x1002`
+  cards are watched.
 - `sys_linux.go` — CPU utilization from `/proc/stat` deltas, package
   temperature from the coretemp/k10temp hwmon sensors, RAM from
   `/proc/meminfo`, NVMe throughput from `/proc/diskstats` sector
@@ -330,12 +339,32 @@ logDir is configured. At every midnight roll, files older than
 **Aggregation** (`stats.go`): `combine` reduces samples into one
 sample-shaped result — every numeric field independently averaged or
 maximized over the samples where it is present (absent everywhere →
-stays absent); GPUs are paired by `Index`, NVMe devices by `Name`
-(across samples, so devices appearing/disappearing keep their own
-rows). It is implemented by reflection over the sample structs, so
-new fields participate automatically. Log files are decoded with an
-mtime/size cache keyed per file, keeping repeated endpoint polls off
-the disk.
+stays absent); GPUs are paired by their stable ID when the sample has
+one, else by `Index` (so logs written before IDs existed still pair
+by index among themselves, and a renumbered card never merges into
+another card's row), NVMe devices by `Name` (across samples, so
+devices appearing/disappearing keep their own rows). It is implemented
+by reflection over the sample structs, so new fields participate
+automatically. Log files are decoded with an mtime/size cache keyed
+per file, keeping repeated endpoint polls off the disk.
+
+**Fan statistics** (`fan.go`): two read-time views over the fan
+tachometer, computed from the sample sequence and never written to
+the JSONL log (the log line is emitted before the ring copy is
+enriched, and the file reader enriches only its private decoded
+copies). `fanRpmDelta` — |Δrpm| against the previous sample of the
+same GPU — is set on the samples themselves, so the generic `combine`
+reduces it like any field: `avgMinute.fanRpmDelta` is the current fan
+agitation, `maxDay`/`maxWeek` the worst 5-second step of the day or
+week. `fanPass` reduces a window into per-GPU `FanStats` (served as
+`fanDay`/`fanWeek`): the 0 ↔ nonzero switch count — the fan
+start/stop cycling canary — and the time-weighted spinning time. Two
+pairing rules keep the numbers honest: samples further apart than
+three sampling intervals do not pair (a monitor downtime is not a fan
+event), and a missing tachometer reading breaks the pair (a probe
+failure never fabricates a delta, a switch or spinning time). Only
+GPUs that reported a tachometer at least once get a row, so machines
+whose GPUs have no RPM query (NVML) have no fan stats.
 
 Hardware tests are opt-in (`LLAMA_SWAPPY_E2E=1` env var): the NVML
 and Windows/proc backends run against the real machine, the AMD sysfs
@@ -421,8 +450,9 @@ section is always valid).
   the poweroff command runner)
 - `internal/monitor` — optional hardware heartbeat: platform backends
   (NVML/sysfs), JSONL writer with daily rotation and retention,
-  sample aggregation, endpoint status, application-side records
-  (model events, app start, poweroff actions)
+  sample aggregation, fan statistics (`fan.go`: per-sample fan delta,
+  switch count, spinning time), endpoint status, application-side
+  records (model events, app start, poweroff actions)
 - `internal/poweroff` — optional idle poweroff: event-driven countdown,
   platform safety check (`/proc` scan on Linux), poweroff command
   execution, status for `/llama-swappy/info`

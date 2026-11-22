@@ -152,6 +152,9 @@ app without the endpoint"):
   "avgMinute": { ... },
   "maxDay": { ... },
   "maxWeek": { ... },
+  "fanDay": [ { "index": 1, "id": "3f70...", "switches": 47,
+               "fanOnSeconds": 14320.5 } ],
+  "fanWeek": [ ... ],
   "historyAvailable": true
 }
 ```
@@ -159,13 +162,29 @@ app without the endpoint"):
 `now` is the newest sample, `avgMinute` the average over the last
 minute (in memory), `maxDay`/`maxWeek` the maxima over today's log
 file and the last seven files (omitted when logging is not
-configured). GPU samples are paired by index and NVMe samples by
-name across samples, so 0-N devices are tracked individually. Fields:
-per GPU — temperature(s), utilization %, VRAM used/total MiB, power W,
-fan (rpm on AMD, % on NVIDIA), core/memory clock current/max MHz (the
-pair is the throttle witness); CPU — utilization %, temperature;
-RAM — used/total and swap used/total MiB; per NVMe — temperature,
+configured). GPU samples are paired by their stable identity — the
+GPU serial/UUID where the platform provides one, else the index (old
+logs without IDs still pair by index among themselves), NVMe samples
+by name — so 0-N devices are tracked individually even across DRM
+renumbering. Fields: per GPU — temperature(s), utilization %, VRAM
+used/total MiB, power W, fan (rpm on AMD, % on AMD and NVIDIA),
+fanRpmDelta (|Δrpm| against the previous sample — the fan-sweep
+witness; averaged over the minute and maximized over the
+day/week like any field), core/memory clock current/max MHz (the pair
+is the throttle witness); CPU — utilization %, temperature; RAM —
+used/total and swap used/total MiB; per NVMe — temperature,
 read/write B/s.
+
+`fanDay`/`fanWeek` are the read-time fan statistics per GPU over the
+same windows (never written to the log): `switches` counts the
+0 ↔ nonzero rpm transitions between consecutive samples — the fan
+start/stop cycling, a canary number that should stay in the tens per
+day, not the hundreds — and `fanOnSeconds` is the time-weighted
+spinning time. A monitor downtime is never counted as a fan event
+(samples further apart than three intervals do not pair), and a
+missing tachometer reading never fabricates a delta, a switch or
+spinning time. Only GPUs that reported a tachometer at least once get
+a row, so machines without an rpm query (NVML) have no fan stats.
 
 A probe failure never stops the sampler — the affected field is
 omitted for that sample, and a permanently unavailable value is

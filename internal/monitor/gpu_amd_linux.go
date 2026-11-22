@@ -42,10 +42,11 @@ type amdGPUs struct {
 }
 
 type amdCard struct {
-	index   int
-	device  string // /sys/class/drm/cardN/device
-	hwmon   string // .../device/hwmon/hwmonM
-	name    string
+	index  int
+	device string // /sys/class/drm/cardN/device
+	hwmon  string // .../device/hwmon/hwmonM
+	name   string
+	id     string // stable identity: unique_id, else the PCI slot
 }
 
 // newAMDGPUs enumerates the DRM cards that expose an AMD hwmon. It
@@ -71,6 +72,7 @@ func newAMDGPUs(log *slog.Logger) *amdGPUs {
 			device: dev,
 			hwmon:  hw,
 			name:   amdCardName(dev, index, amdDeviceNames()),
+			id:     amdCardID(dev),
 		})
 	}
 	if len(g.cards) == 0 {
@@ -113,6 +115,32 @@ func amdCardName(dev string, index int, names map[string]string) string {
 		return fmt.Sprintf("card%d [%s]", index, id)
 	}
 	return fmt.Sprintf("card%d", index)
+}
+
+// amdCardID returns the card's stable identity, read once at
+// construction: the amdgpu unique_id (a fuse-programmed per-GPU
+// serial) when the card exposes one, else the PCI slot address from
+// the uevent. Both survive everything that renumbers cardN — a
+// sibling GPU failing to initialize, driver rebinding, reboots —
+// because they key on the hardware, not on enumeration order. The
+// slot (unlike the serial) changes when the card is physically
+// moved, which is exactly when it should read as a new identity in
+// the statistics. "" when neither is available: samples then pair by
+// DRM index, the pre-ID behavior.
+func amdCardID(dev string) string {
+	if id := readTrim(filepath.Join(dev, "unique_id")); id != "" {
+		return id
+	}
+	data, err := os.ReadFile(filepath.Join(dev, "uevent"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "PCI_SLOT_NAME="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 // pciIDPaths are the locations distros package the pci.ids database
@@ -196,7 +224,7 @@ func (g *amdGPUs) sample() []GPUSample {
 // name — that absence is itself evidence, and the sample cadence
 // survives.
 func (c amdCard) sample() GPUSample {
-	s := GPUSample{Index: c.index, Name: c.name}
+	s := GPUSample{Index: c.index, ID: c.id, Name: c.name}
 
 	edge, err := readMilli(filepath.Join(c.hwmon, "temp1_input"))
 	if err != nil {
@@ -212,6 +240,15 @@ func (c amdCard) sample() GPUSample {
 	}
 	if v, err := readInt(filepath.Join(c.hwmon, "fan1_input")); err == nil {
 		s.FanRPM = iptr(int(v))
+	}
+	// The commanded duty (0-255) as percent: next to the tachometer
+	// RPM it is the curve-adherence witness — in manual curve mode the
+	// duty is a static function of the junction temperature, in AUTO
+	// fallback it is whatever the firmware chases. Full 0-255
+	// resolution is kept (not rounded to whole percent), because the
+	// curve steps worth verifying are a couple of counts wide.
+	if v, err := readInt(filepath.Join(c.hwmon, "pwm1")); err == nil {
+		s.FanPct = f64ptr(float64(v) / 255 * 100)
 	}
 	if v, err := readInt(filepath.Join(c.hwmon, "power1_average")); err == nil {
 		s.PowerW = f64ptr(float64(v) / 1e6) // microwatts

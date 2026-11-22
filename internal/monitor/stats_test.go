@@ -65,6 +65,38 @@ func TestCombinePairsDevicesAcrossSamples(t *testing.T) {
 	}
 }
 
+func TestCombinePairsGPUsByID(t *testing.T) {
+	base := time.Now()
+	// One window, two eras: pre-ID samples pair by index, post-ID
+	// samples pair by their stable identity. The new-era card (same
+	// index 1, id "serial-a") must not merge into the old-era row.
+	s1 := Sample{TS: base, GPUs: []GPUSample{
+		{Index: 1, Name: "old", TempC: f64p(50)},
+		{Index: 1, ID: "serial-a", Name: "new", TempC: f64p(40)},
+	}}
+	s2 := Sample{TS: base, GPUs: []GPUSample{
+		{Index: 1, ID: "serial-a", Name: "new", TempC: f64p(60)},
+	}}
+	res := combine([]Sample{s1, s2}, combineMax)
+	if len(res.GPUs) != 2 {
+		t.Fatalf("GPUs = %+v, want 2 rows (old-era index row + id row)", res.GPUs)
+	}
+	var idRow, idxRow *float64
+	for i := range res.GPUs {
+		if res.GPUs[i].ID == "serial-a" {
+			idRow = res.GPUs[i].TempC
+		} else {
+			idxRow = res.GPUs[i].TempC
+		}
+	}
+	if idRow == nil || *idRow != 60 {
+		t.Errorf("id-row temp = %v, want 60 (maxed over its own era)", idRow)
+	}
+	if idxRow == nil || *idxRow != 50 {
+		t.Errorf("index-row temp = %v, want 50 (old era untouched)", idxRow)
+	}
+}
+
 func TestCombineDoesNotMutateSamples(t *testing.T) {
 	base := time.Now()
 	v := 10.0

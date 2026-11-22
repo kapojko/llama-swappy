@@ -75,7 +75,7 @@ func New(cfg *config.MonitorConfig, log *slog.Logger) (*Monitor, error) {
 	}
 	if cfg.LogDir != "" {
 		m.writer = newLogWriter(cfg.LogDir, cfg.RetentionDays, log)
-		m.stats = newStatsReader(log)
+		m.stats = newStatsReader(log, interval)
 	}
 	log.Info("monitor: started", "interval", interval, "logDir", cfg.LogDir,
 		"gpusBackends", len(m.gpus))
@@ -140,7 +140,23 @@ func (m *Monitor) sampleOnce() {
 	if s.TS.IsZero() {
 		return
 	}
+	// The JSONL line is written first, carrying only sampled values:
+	// the derived FanRpmDelta is a property of the ring, never of the
+	// log (the schema on disk stays what the sampler collected).
+	if m.writer != nil {
+		if err := m.writer.write(s); err != nil {
+			m.writeFails++
+			if m.writeFails == 1 || m.writeFails%100 == 0 {
+				m.log.Error("monitor: log write failed", "err", err, "consecutiveFailures", m.writeFails)
+			}
+		} else {
+			m.writeFails = 0
+		}
+	}
 	m.mu.Lock()
+	if n := len(m.ring); n > 0 {
+		setFanDelta(&m.ring[n-1], &s, m.interval)
+	}
 	m.ring = append(m.ring, s)
 	cutoff := s.TS.Add(-ringWindow)
 	if len(m.ring) > 0 && m.ring[0].TS.Before(cutoff) {
@@ -156,16 +172,6 @@ func (m *Monitor) sampleOnce() {
 		m.ring = m.ring[drop:]
 	}
 	m.mu.Unlock()
-	if m.writer != nil {
-		if err := m.writer.write(s); err != nil {
-			m.writeFails++
-			if m.writeFails == 1 || m.writeFails%100 == 0 {
-				m.log.Error("monitor: log write failed", "err", err, "consecutiveFailures", m.writeFails)
-			}
-		} else {
-			m.writeFails = 0
-		}
-	}
 }
 
 // collect gathers one sample from all backends. A panicking or
@@ -254,7 +260,9 @@ func (m *Monitor) PoweroffAction(initiated bool, command, failure string) {
 // Status is the payload of the /llama-swappy/monitor endpoint. Now is
 // the newest sample; AvgMinute averages the in-memory ring; MaxDay
 // and MaxWeek come from the log files (omitted when logging is not
-// configured or the files hold no samples yet).
+// configured or the files hold no samples yet); FanDay and FanWeek
+// are the read-time fan statistics (switch count and spinning time
+// per GPU) over the same windows.
 func (m *Monitor) Status() Status {
 	m.mu.Lock()
 	ring := make([]Sample, len(m.ring))
@@ -270,10 +278,12 @@ func (m *Monitor) Status() Status {
 		if ss := m.stats.readSamples(m.writer.todayFile()); len(ss) > 0 {
 			v := combine(ss, combineMax)
 			st.MaxDay = &v
+			st.FanDay = fanPass(ss, m.interval)
 		}
 		if ss := m.stats.readAll(m.writer.recentFiles(7)); len(ss) > 0 {
 			v := combine(ss, combineMax)
 			st.MaxWeek = &v
+			st.FanWeek = fanPass(ss, m.interval)
 		}
 	}
 	return st
@@ -285,11 +295,13 @@ func (m *Monitor) Status() Status {
 // downstream consumers can tell "new app, monitoring off" from
 // "monitoring on, no history yet".
 type Status struct {
-	Enabled           bool     `json:"enabled"`
-	Reason            string   `json:"reason,omitempty"`
-	Now               *Sample  `json:"now,omitempty"`
-	AvgMinute         *Sample  `json:"avgMinute,omitempty"`
-	MaxDay            *Sample  `json:"maxDay,omitempty"`
-	MaxWeek           *Sample  `json:"maxWeek,omitempty"`
-	HistoryAvailable  bool     `json:"historyAvailable"`
+	Enabled           bool       `json:"enabled"`
+	Reason            string     `json:"reason,omitempty"`
+	Now               *Sample    `json:"now,omitempty"`
+	AvgMinute         *Sample    `json:"avgMinute,omitempty"`
+	MaxDay            *Sample    `json:"maxDay,omitempty"`
+	MaxWeek           *Sample    `json:"maxWeek,omitempty"`
+	FanDay            []FanStats `json:"fanDay,omitempty"`
+	FanWeek           []FanStats `json:"fanWeek,omitempty"`
+	HistoryAvailable  bool       `json:"historyAvailable"`
 }

@@ -34,9 +34,8 @@ func TestE2ENVML(t *testing.T) {
 	for _, s := range samples {
 		t.Logf("GPU %d (%s): temp=%vC memTemp=%vC util=%v%% vram=%v/%vMiB power=%vW fan=%v%% smClk=%v/%vMHz memClk=%v/%vMHz",
 			s.Index, s.Name, deref(s.TempC), deref(s.MemTempC), deref(s.UtilPct),
-			deref64(s.VRAMUsedMiB), deref64(s.VRAMTotalMiB), deref(s.PowerW),
-			derefInt(s.FanPct), deref32(s.SMClkMHz), deref32(s.SMClkMaxMHz),
-			deref32(s.MemClkMHz), deref32(s.MemClkMaxMHz))
+			deref64(s.VRAMUsedMiB), deref64(s.VRAMTotalMiB), deref(s.PowerW), deref(s.FanPct),
+			deref32(s.SMClkMHz), deref32(s.SMClkMaxMHz), deref32(s.MemClkMHz), deref32(s.MemClkMaxMHz))
 		if s.TempC == nil {
 			t.Errorf("GPU %d: temperature missing", s.Index)
 		}

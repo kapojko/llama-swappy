@@ -31,14 +31,18 @@ const (
 // GPUSample is one GPU's state at a sample instant. Fields the
 // platform or driver does not provide are nil and omitted from JSON.
 // AMD (sysfs): TempC is the edge sensor, JunctionTempC and MemTempC
-// the junction and memory sensors; FanRPM is the raw fan tachometer.
+// the junction and memory sensors; FanRPM is the raw fan tachometer
+// and FanPct the commanded duty (hwmon pwm1, 0-255, as percent);
+// ID is the stable identity (unique_id, else the PCI slot address).
 // NVIDIA (NVML): TempC is the GPU sensor, MemTempC the memory sensor
 // when reported, FanPct the fan duty in percent (NVML has no RPM
-// query). SMClk*/MemClk* are the current and maximum core/memory
-// clocks — the pair is the throttle witness (current far below max
-// under 100% load means clock- or power-capping).
+// query), ID the device UUID. SMClk*/MemClk* are the current and
+// maximum core/memory clocks — the pair is the throttle witness
+// (current far below max under 100% load means clock- or
+// power-capping).
 type GPUSample struct {
 	Index         int      `json:"index"`
+	ID            string   `json:"id,omitempty"`
 	Name          string   `json:"name"`
 	TempC         *float64 `json:"tempC,omitempty"`
 	JunctionTempC *float64 `json:"junctionTempC,omitempty"`
@@ -48,7 +52,8 @@ type GPUSample struct {
 	VRAMTotalMiB  *uint64  `json:"vramTotalMiB,omitempty"`
 	PowerW        *float64 `json:"powerW,omitempty"`
 	FanRPM        *int     `json:"fanRpm,omitempty"`
-	FanPct        *int     `json:"fanPct,omitempty"`
+	FanPct        *float64 `json:"fanPct,omitempty"`
+	FanRpmDelta   *int     `json:"fanRpmDelta,omitempty"`
 	SMClkMHz      *uint32  `json:"smClkMHz,omitempty"`
 	SMClkMaxMHz   *uint32  `json:"smClkMaxMHz,omitempty"`
 	MemClkMHz     *uint32  `json:"memClkMHz,omitempty"`
@@ -93,6 +98,21 @@ type Sample struct {
 	RAM   *RAMSample `json:"ram,omitempty"`
 	NVMes []NVMESample `json:"nvmes,omitempty"`
 	Model string     `json:"model"`
+}
+
+// FanStats is one GPU's fan activity over a statistics window,
+// computed at read time from the sample sequence (never stored in
+// the JSONL log): Switches counts the 0 <-> nonzero RPM transitions
+// between consecutive samples — the start/stop cycling that should
+// stay in the tens per day, not the hundreds — and FanOnSeconds is
+// the time-weighted total spinning time. Only GPUs that reported a
+// fan tachometer at least once get a row, so machines without RPM
+// (NVML) have no fan stats at all.
+type FanStats struct {
+	Index        int     `json:"index"`
+	ID           string  `json:"id,omitempty"`
+	Switches     int     `json:"switches"`
+	FanOnSeconds float64 `json:"fanOnSeconds"`
 }
 
 // AppStartedType marks the application start record in the JSONL log.

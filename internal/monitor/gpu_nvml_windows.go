@@ -34,6 +34,7 @@ var (
 	procGetMemInfo2 = modNVML.NewProc("nvmlDeviceGetMemoryInfo_v2")
 	procGetPower    = modNVML.NewProc("nvmlDeviceGetPowerUsage")
 	procGetFanSpeed = modNVML.NewProc("nvmlDeviceGetFanSpeed")
+	procGetUUID     = modNVML.NewProc("nvmlDeviceGetUUID")
 	procGetClock    = modNVML.NewProc("nvmlDeviceGetClockInfo")
 	procGetMaxClock = modNVML.NewProc("nvmlDeviceGetMaxClockInfo")
 )
@@ -86,6 +87,7 @@ type nvmlDevice struct {
 	index  int
 	handle uintptr
 	name   string
+	id     string // device UUID, the stable identity
 }
 
 // newNVMLGPUs initializes NVML and enumerates the GPU devices. It
@@ -111,7 +113,7 @@ func newNVMLGPUs(log *slog.Logger) *nvmlGPUs {
 		if r, _, _ := procGetHandle.Call(uintptr(i), uintptr(unsafe.Pointer(&handle))); r != nvmlSuccess {
 			continue
 		}
-		g.devices = append(g.devices, nvmlDevice{index: int(i), handle: handle, name: g.deviceName(handle)})
+		g.devices = append(g.devices, nvmlDevice{index: int(i), handle: handle, name: g.deviceName(handle), id: g.deviceUUID(handle)})
 	}
 	if len(g.devices) == 0 {
 		g.close()
@@ -140,6 +142,22 @@ func (g *nvmlGPUs) deviceName(handle uintptr) string {
 		}
 	}
 	return "nvidia"
+}
+
+// deviceUUID reads the GPU's UUID (GPU-<hex>...) once per device —
+// the stable identity that survives everything except physically
+// swapping the card. Empty when the driver does not answer.
+func (g *nvmlGPUs) deviceUUID(handle uintptr) string {
+	buf := make([]byte, 96) // NVML_DEVICE_UUID_V2_BUFFER_SIZE is 96
+	if r, _, _ := procGetUUID.Call(handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); r != nvmlSuccess {
+		return ""
+	}
+	for i, b := range buf {
+		if b == 0 {
+			return string(buf[:i])
+		}
+	}
+	return ""
 }
 
 // nvmlUint calls a proc of the shape nvmlDeviceGetXxx(device, ...,
@@ -177,7 +195,7 @@ func (g *nvmlGPUs) sample() []GPUSample {
 // sampleDevice queries one GPU. Every field is independently
 // optional; a card missing sensors just reports fewer fields.
 func (g *nvmlGPUs) sampleDevice(d nvmlDevice) GPUSample {
-	s := GPUSample{Index: d.index, Name: d.name}
+	s := GPUSample{Index: d.index, ID: d.id, Name: d.name}
 
 	if t, ok := g.nvmlUint("tempGPU", d, procGetTemp, nvmlTempGPU); ok {
 		s.TempC = f64ptr(float64(t))
@@ -189,8 +207,7 @@ func (g *nvmlGPUs) sampleDevice(d nvmlDevice) GPUSample {
 		s.PowerW = f64ptr(float64(u) / 1000) // milliwatts
 	}
 	if f, ok := g.nvmlUint("fanSpeed", d, procGetFanSpeed); ok {
-		i := int(f)
-		s.FanPct = &i // NVML reports fan duty in percent, not RPM
+		s.FanPct = f64ptr(float64(f)) // NVML reports fan duty in percent, not RPM
 	}
 	if c, ok := g.nvmlUint("clockSM", d, procGetClock, nvmlClkGraphics); ok {
 		s.SMClkMHz = u32ptr(c)

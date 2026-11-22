@@ -50,14 +50,15 @@ func newTestMonitor(t *testing.T, interval time.Duration) (*Monitor, string) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	fan := 1200
 	m := &Monitor{
 		log:      log,
 		interval: interval,
-		gpus:     []gpuSource{&fakeGPU{out: []GPUSample{{Index: 0, Name: "fake"}}}},
+		gpus:     []gpuSource{&fakeGPU{out: []GPUSample{{Index: 0, Name: "fake", FanRPM: &fan}}}},
 		sys:      &fakeSys{},
 		nvme:     &fakeNVMe{},
 		writer:   newLogWriter(dir, 7, log),
-		stats:    newStatsReader(log),
+		stats:    newStatsReader(log, interval),
 		modelKey: "idle",
 		ctx:      ctx,
 		cancel:   cancel,
@@ -105,6 +106,22 @@ func TestMonitorLoopSamplesWritesAndStatus(t *testing.T) {
 	if got := len(st.Now.GPUs); got != 1 || st.Now.GPUs[0].Name != "fake" {
 		t.Errorf("GPUs = %+v, want one fake entry", st.Now.GPUs)
 	}
+	// The fake fan is steady: every ring sample after the first has a
+	// delta of exactly 0 (present, not nil), and the same is true of
+	// the averaged sample.
+	if st.Now.GPUs[0].FanRpmDelta == nil || *st.Now.GPUs[0].FanRpmDelta != 0 {
+		t.Errorf("Now FanRpmDelta = %v, want 0", st.Now.GPUs[0].FanRpmDelta)
+	}
+	if st.AvgMinute.GPUs[0].FanRpmDelta == nil || *st.AvgMinute.GPUs[0].FanRpmDelta != 0 {
+		t.Errorf("AvgMinute FanRpmDelta = %v, want 0", st.AvgMinute.GPUs[0].FanRpmDelta)
+	}
+	// A steady fan never switches and the fan stats exist.
+	if len(st.FanDay) != 1 || st.FanDay[0].Switches != 0 {
+		t.Errorf("FanDay = %+v, want one row with 0 switches", st.FanDay)
+	}
+	if len(st.FanWeek) != 1 || st.FanWeek[0].Switches != 0 {
+		t.Errorf("FanWeek = %+v, want one row with 0 switches", st.FanWeek)
+	}
 	if st.MaxDay.GPUs[0].Name != "fake" {
 		t.Errorf("MaxDay GPUs = %+v, want the fake GPU read back from the log", st.MaxDay.GPUs)
 	}
@@ -128,6 +145,49 @@ func TestMonitorLoopSamplesWritesAndStatus(t *testing.T) {
 	}
 	if s.Type != SampleType || s.Model != "idle" {
 		t.Errorf("first line = %+v, want a sample record for idle", s)
+	}
+	// The derived fan delta never reaches the log: the JSONL schema
+	// stays what the sampler collected.
+	for i, line := range lines {
+		if strings.Contains(line, "fanRpmDelta") {
+			t.Errorf("log line %d carries the derived fanRpmDelta: %s", i, line)
+		}
+	}
+}
+
+// TestMonitorStatusFanStats writes a crafted start/stop sequence into
+// the day's log and reads it back through the endpoint: the switch
+// count, the fan-on time and the day-max fan delta must match the
+// sequence. The gap rule itself is covered by TestFanPass in
+// fan_test.go.
+func TestMonitorStatusFanStats(t *testing.T) {
+	m, _ := newTestMonitor(t, time.Hour) // no periodic sampling needed
+	base := time.Now().UTC()
+	riptr := func(v int) *int { return &v }
+	seq := []int{0, 1000, 1000, 0, 0, 800}
+	for i, rpm := range seq {
+		s := Sample{Type: SampleType, TS: base.Add(time.Duration(i) * 5 * time.Second),
+			GPUs: []GPUSample{{Index: 0, Name: "fake", FanRPM: riptr(rpm)}}, Model: "idle"}
+		if err := m.writer.write(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := m.Status()
+	if len(st.FanDay) != 1 {
+		t.Fatalf("FanDay = %+v, want one row", st.FanDay)
+	}
+	f := st.FanDay[0]
+	// Transitions: 0->1000, 1000->0, 0->800 = 3 switches.
+	if f.Switches != 3 {
+		t.Errorf("switches = %d, want 3", f.Switches)
+	}
+	// Spinning: intervals after samples 1 and 2 (1000 rpm) = 10s.
+	if f.FanOnSeconds != 10 {
+		t.Errorf("fanOnSeconds = %v, want 10", f.FanOnSeconds)
+	}
+	// The day max of the derived delta: |1000-0| = 1000.
+	if st.MaxDay == nil || st.MaxDay.GPUs[0].FanRpmDelta == nil || *st.MaxDay.GPUs[0].FanRpmDelta != 1000 {
+		t.Errorf("MaxDay FanRpmDelta = %v, want 1000", st.MaxDay.GPUs[0].FanRpmDelta)
 	}
 }
 

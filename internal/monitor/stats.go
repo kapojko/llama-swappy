@@ -203,10 +203,20 @@ func deepCopyValue(v reflect.Value) reflect.Value {
 	}
 }
 
-// elemKey returns the identity of a GPUSample (Index) or NVMESample
-// (Name), used to pair devices across samples.
+// elemKey returns the identity of a GPUSample (ID when the backend
+// provides one, else Index) or NVMESample (Name), used to pair
+// devices across samples. The ID preference is what keeps statistics
+// honest across DRM renumbering: two different physical cards never
+// share an ID, while the index can silently move to another card
+// after a hardware change — and samples from logs written before
+// IDs existed (nil ID) still pair by index among themselves.
 func elemKey(v reflect.Value) (string, bool) {
 	t := v.Type()
+	if f, ok := t.FieldByName("ID"); ok && f.Type.Kind() == reflect.String {
+		if id := v.Field(f.Index[0]).String(); id != "" {
+			return id, true
+		}
+	}
 	if f, ok := t.FieldByName("Index"); ok && f.Type.Kind() == reflect.Int {
 		return strconv.Itoa(int(v.Field(f.Index[0]).Int())), true
 	}
@@ -230,11 +240,14 @@ func isNumberKind(k reflect.Kind) bool {
 // decoded samples until its size or modification time changes. A
 // 5-second cadence is ~17k lines per day, so a cold week-sized scan
 // is a few hundred milliseconds; the cache keeps repeated endpoint
-// polls off the disk.
+// polls off the disk. Decoded samples get their FanRpmDelta enriched
+// per file before caching: the derived field is a property of the
+// decode, not of the poll.
 type statsReader struct {
-	log   *slog.Logger
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	log      *slog.Logger
+	interval time.Duration
+	mu       sync.Mutex
+	cache    map[string]cacheEntry
 }
 
 type cacheEntry struct {
@@ -243,8 +256,8 @@ type cacheEntry struct {
 	samples []Sample
 }
 
-func newStatsReader(log *slog.Logger) *statsReader {
-	return &statsReader{log: log, cache: map[string]cacheEntry{}}
+func newStatsReader(log *slog.Logger, interval time.Duration) *statsReader {
+	return &statsReader{log: log, interval: interval, cache: map[string]cacheEntry{}}
 }
 
 // readSamples returns the sample records of one file. A missing or
@@ -264,6 +277,10 @@ func (r *statsReader) readSamples(path string) []Sample {
 	if err != nil {
 		r.log.Warn("monitor: log file partially unreadable", "file", path, "err", err)
 	}
+	// The fan delta is derived per file: the first sample of each day
+	// has no predecessor (a conservative nil, not a cross-file guess
+	// about what ran before midnight).
+	enrichFanDeltas(samples, r.interval)
 	r.cache[path] = cacheEntry{modTime: st.ModTime(), size: st.Size(), samples: samples}
 	return samples
 }
