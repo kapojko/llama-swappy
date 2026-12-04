@@ -1,0 +1,48 @@
+# llama-swap-config_work.yaml — llama-swappy config for this Windows PC
+
+# Unload the model after 60 minutes of inactivity
+globalTTL: 3600
+
+# Port the active model's llama-server listens on (${PORT} is substituted
+# into cmd and proxy; the script receives it as its -Port parameter)
+startPort: 12390
+
+# Hardware monitoring and log
+monitor:
+  enabled: true
+  logDir: D:\Programs\Scripts\llamacpp\log
+  interval: 5s
+  retentionDays: 7
+
+# Config backup
+backup:
+  enabled: true
+  dir: D:\Home\llama-config         # mandatory when enabled; absolute path
+  # machineName: workpc             # optional; derived from host name + OS if omitted
+
+
+models:
+  qwen3.8-27b:
+    name: "Qwen3.8-27B"
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-27b.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  qwen3.8-27b-single:
+    name: "Qwen3.8-27B (single)"
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-27b_single.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  qwen3.8-flash-next:
+    name: "Qwen3.8-Flash-Next"
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-flash-next_strata.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  inkling-2-mini:
+    name: "Inkling-2-Mini"
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_inkling-2-mini.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  #qwen3.8-flash-next-iq4:
+  #  name: "Qwen3.8-Flash-Next IQ4"
+  #  cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-flash-next_strata_iq4.ps1 -Port ${PORT}
+  #  proxy: http://127.0.0.1:${PORT}

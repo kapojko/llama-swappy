@@ -1,73 +1,73 @@
-# Windows equivalent of run_qwen3.8-27b.sh — llama-server launcher for
-# llama-swappy. Config usage:
-#
-#   cmd: powershell -NoProfile -ExecutionPolicy Bypass -File C:\run\run_qwen3.8-27b.ps1 -Port ${PORT}
-#
+# run_qwen3.8-27b.ps1 — llama-server launcher for llama-swappy (RTX 3090 + 5060)
 param(
     [int]$Port = 12380
 )
 
-# llama-swappy metadata hint: a no-op at runtime, but llama-swappy parses
-# its arguments for /llama-swappy/info. Only needed when the real flags are
-# hidden inside another tool's config (see README). The explicit flags in
-# $serverArgs below take precedence for the parser (last occurrence wins),
-# so keep this commented out unless you need it.
-# llama-swappy-metadata -c 114688 -np 1
-function llama-swappy-metadata {}
-
 # Enforce offline mode so HF never attempts a re-download
 $env:HF_HUB_OFFLINE = '1'
 
-# Paths
-$modelPath = "$env:USERPROFILE\models\ISTA-DASLab--Qwen3.8-27B-GSQ-RCO-GGUF\Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"
-$serverBin = "$env:USERPROFILE\llama.cpp\build\bin\llama-server.exe"
+# $modelPath = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-IQ4_XS.gguf\Qwen3.8-27B-UD-IQ4_XS.gguf'
+# $modelPath  = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_M.gguf\Qwen3.8-27B-UD-Q4_K_M.gguf'
+$modelPath = 'C:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_M.gguf'
+$mmprojPath = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\mmproj-BF16.gguf'
+$serverBin  = 'D:\Github\llama.cpp\build\bin\Release\llama-server.exe'
 
-# Check if model exists
-if (-not (Test-Path $modelPath)) {
-    Write-Error "Model not found at $modelPath"
+if (-not (Test-Path -PathType Leaf $modelPath)) {
+    Write-Error "Model file not found (or is a directory): $modelPath"
     exit 1
 }
 
-# Server run arguments
+# See https://www.reddit.com/r/LocalLLM/comments/1vs9pwo/my_local_devagent_setup_qwen3827b_on_a_single_rtx/
 $serverArgs = @(
     '-m', $modelPath
-    '--no-mmproj'
+    '-mm', $mmprojPath
 
-    '--host', '0.0.0.0'
+    '--host', '127.0.0.1'
     '--port', $Port
 
-    '-ngl', 'all'
-    '-kvo'
+    '-ngl', 'all'  # put all to VRAM
+    '-sm', 'tensor'  # split mode (tensor, not layer)
+    '--tensor-split', '30,2'
+    '--kv-offload'                       # offload all KV to GPU
+    '--mmproj-offload'
+    '-mmdev', 'CUDA1'
     '--fit', 'off'
-    '-fa', 'on'
+    '-fa', 'on'  # flash attention
 
-    #'-c' '98304'
-    '-c', '114688'
-    #'-c' '122880'
-    #'-c' '131072'
-    #'-ctk' 'q8_0' '-ctv' 'q8_0'
-    '-ctk', 'q5_1', '-ctv', 'q5_1'
-    '-np', '1'
-    '-b', '2048', '-ub', '512'
+    #'-c' '262144'                       # context
+    #'-c' '180224'                       # context
+    #'-c' '196608'                       # context
+    '-c', '212992'  # context
+    #'-ctk' 'bf16' '-ctv' 'bf16'
+    '-ctk', 'q8_0', '-ctv', 'q8_0'  # q8 KV cache
+    #'-ctk' 'q4_0' '-ctv' 'q4_0'
+    '--parallel', '1'  # number of slots
 
-    '--spec-type', 'draft-mtp'
+    '--spec-type', 'draft-mtp'  # MTP speculative decoding
+    #'--spec-type' 'draft-mtp,ngram-mod'
     '--spec-draft-n-max', '3'
-    '--n-gpu-layers-draft', 'all'
 
     '--reasoning', 'on'
-    '--reasoning-preserve'
+    '--reasoning-preserve'               # keep thinking traces across turns
+    #'--reasoning-budget' '12288'        # cap thinking tokens
     '--jinja'
+    #'--chat-template-kwargs' '{\"reasoning_effort\":\"xhigh\"}'
     '--chat-template-kwargs', '{\"reasoning_effort\":\"medium\"}'
 
-    '--temp', '1.0'
+    '--temp', '1.0'  # Qwen thinking-mode sampling
     '--top-p', '0.95'
     '--top-k', '20'
     '--min-p', '0.0'
     '--presence-penalty', '0.0'
     '--repeat-penalty', '1.0'
 
-    '-t', "$env:NUMBER_OF_PROCESSORS"
+    #'-b' '4096'
+    '-b', '8192'
+    '-ub', '512'
+    #'-ub' '1024'
+    '-t', '8'
     '--cache-ram', '16384'
+    #'-lv' '4'                           # log verbosity
 )
 
 & $serverBin @serverArgs

@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"llama-swappy/internal/caps"
 	"llama-swappy/internal/config"
 	"llama-swappy/internal/inspect"
 	"llama-swappy/internal/model"
@@ -110,6 +112,13 @@ func newTestServerFull(t *testing.T, backend *httptest.Server, ttl time.Duration
 // the manager and server are wired; nil means the standard config.
 func newTestServerMutated(t *testing.T, backend *httptest.Server, ttl time.Duration, infos map[string]inspect.Info, po *poweroff.Poweroff, mutate func(*config.Config)) (*Server, *model.Manager, *fakeStarter) {
 	t.Helper()
+	return newTestServerCaps(t, backend, ttl, infos, po, mutate, nil)
+}
+
+// newTestServerCaps is newTestServerMutated with an explicit caps
+// store (nil = no caps reported by /llama-swappy/info).
+func newTestServerCaps(t *testing.T, backend *httptest.Server, ttl time.Duration, infos map[string]inspect.Info, po *poweroff.Poweroff, mutate func(*config.Config), capsStore *caps.Store) (*Server, *model.Manager, *fakeStarter) {
+	t.Helper()
 	u, err := url.Parse(backend.URL)
 	if err != nil {
 		t.Fatalf("parse backend url: %v", err)
@@ -140,7 +149,7 @@ func newTestServerMutated(t *testing.T, backend *httptest.Server, ttl time.Durat
 		PollInterval: 20 * time.Millisecond,
 	})
 	t.Cleanup(mgr.Close)
-	return New(cfg, mgr, log, infos, nil, po), mgr, fs
+	return New(cfg, mgr, log, infos, nil, po, capsStore), mgr, fs
 }
 
 func getJSON(t *testing.T, url string) (int, map[string]any) {
@@ -633,6 +642,68 @@ func TestModelsEndpoint(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// TestInfoEndpointReasoningEffort verifies that /llama-swappy/info
+// reports the script-derived default reasoning effort and the probed
+// chat template caps (when the caps store holds an entry matching the
+// model's cmd), and omits the fields otherwise.
+func TestInfoEndpointReasoningEffort(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+	capsPath := filepath.Join(t.TempDir(), "caps.json")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := caps.New(log, capsPath)
+	// m1: caps matching its cmd ("cmd1"); m2: a stale entry whose cmd
+	// hash does not match (its cmd changed since the probe).
+	if err := store.Set("m1", caps.CmdHash("cmd1"), caps.Caps{
+		Levels:        []string{"none", "low", "high", "xhigh"},
+		Rejected:      []string{"minimal", "medium", "max"},
+		EngineVersion: "b12980-a4e5552db",
+	}); err != nil {
+		t.Fatalf("caps.Set: %v", err)
+	}
+	if err := store.Set("m2", "stale-hash", caps.Caps{Levels: []string{"high"}}); err != nil {
+		t.Fatalf("caps.Set: %v", err)
+	}
+	infos := map[string]inspect.Info{
+		"m1": {Reasoning: boolPtr(true), DefaultReasoningEffort: "high"},
+	}
+	srv, _, _ := newTestServerCaps(t, be, time.Minute, infos, nil, nil, store)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	_, body := getJSON(t, ts.URL+InfoPath)
+	models, ok := body["models"].([]any)
+	if !ok || len(models) != 2 {
+		t.Fatalf("models = %v, want 2 entries", body["models"])
+	}
+	m1, m2 := models[0].(map[string]any), models[1].(map[string]any)
+	if m1["defaultReasoningEffort"] != "high" {
+		t.Errorf("m1.defaultReasoningEffort = %v, want high (script-derived)", m1["defaultReasoningEffort"])
+	}
+	if got, ok := m1["reasoningEffortLevels"].([]any); !ok || len(got) != 4 || got[3] != "xhigh" {
+		t.Errorf("m1.reasoningEffortLevels = %v, want the probed levels", m1["reasoningEffortLevels"])
+	}
+	if got, ok := m1["reasoningEffortRejected"].([]any); !ok || len(got) != 3 || got[0] != "minimal" {
+		t.Errorf("m1.reasoningEffortRejected = %v, want the probed rejections", m1["reasoningEffortRejected"])
+	}
+	// m2: no script default, stale caps entry -> all three fields omitted.
+	for _, field := range []string{"defaultReasoningEffort", "reasoningEffortLevels", "reasoningEffortRejected"} {
+		if _, present := m2[field]; present {
+			t.Errorf("m2.%s = %v, want omitted (no default, stale caps)", field, m2[field])
+		}
+	}
+
+	// The cache persists: a fresh store over the same file serves the
+	// entry again (this is what survives an application restart).
+	store2 := caps.New(log, capsPath)
+	if c, ok := store2.Get("m1", caps.CmdHash("cmd1")); !ok || len(c.Levels) != 4 || c.Rejected[0] != "minimal" {
+		t.Errorf("reloaded store: caps = %+v, ok = %v, want the persisted entry", c, ok)
+	}
+	if _, ok := store2.Get("m1", caps.CmdHash("changed-cmd")); ok {
+		t.Error("reloaded store: entry served for a changed cmd, want invalid")
+	}
+}
 
 // disableModel flips one model of the test config to enabled: false.
 func disableModel(c *config.Config, key string) {

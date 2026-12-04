@@ -74,6 +74,99 @@ func TestInspectBashScript(t *testing.T) {
 	if info.Vision != nil {
 		t.Errorf("Vision = %v, want nil (no mmproj flag)", *info.Vision)
 	}
+	// The fixture sets --chat-template-kwargs {\"reasoning_effort\":\"high\"}.
+	if info.DefaultReasoningEffort != "high" {
+		t.Errorf("DefaultReasoningEffort = %q, want high", info.DefaultReasoningEffort)
+	}
+}
+
+func TestInspectDefaultReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name:   "bash kwargs with escaped quotes",
+			script: `exec llama-server --chat-template-kwargs {\"reasoning_effort\":\"high\"}`,
+			want:   "high",
+		},
+		{
+			name:   "powershell kwargs as separate tokens",
+			script: "& llama-server '--chat-template-kwargs', '{\\\"reasoning_effort\\\":\\\"medium\\\"}'",
+			want:   "medium",
+		},
+		{
+			name:   "reasoning-effort flag, separate value token",
+			script: "exec llama-server --reasoning-effort medium",
+			want:   "medium",
+		},
+		{
+			name:   "reasoning-effort equals form",
+			script: "exec llama-server --reasoning-effort=xhigh",
+			want:   "xhigh",
+		},
+		{
+			name:   "reasoning-effort none disables thinking",
+			script: "exec llama-server --reasoning-effort none",
+			want:   "none",
+		},
+		{
+			name:   "kwargs none",
+			script: `exec llama-server --chat-template-kwargs {\"reasoning_effort\":\"none\"}`,
+			want:   "none",
+		},
+		{
+			name:   "reasoning-effort default keeps the template default",
+			script: "exec llama-server --reasoning-effort default",
+			want:   "",
+		},
+		{
+			name:   "unknown level ignored",
+			script: "exec llama-server --reasoning-effort bogus",
+			want:   "",
+		},
+		{
+			name:   "malformed kwargs json ignored",
+			script: `exec llama-server --chat-template-kwargs {not json}`,
+			want:   "",
+		},
+		{
+			name:   "kwargs without the reasoning_effort key ignored",
+			script: `exec llama-server --chat-template-kwargs {\"foo\":\"bar\"}`,
+			want:   "",
+		},
+		{
+			name:   "last uncommented occurrence wins",
+			script: "exec llama-server --reasoning-effort high --chat-template-kwargs {\\\"reasoning_effort\\\":\\\"low\\\"}",
+			want:   "low",
+		},
+		{
+			name:   "commented-out value ignored",
+			script: "# llama-swappy-metadata --reasoning-effort high\nexec llama-server --reasoning-effort medium",
+			want:   "medium",
+		},
+		{
+			name:   "no effort flags",
+			script: "exec llama-server --reasoning on --reasoning-preserve",
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Run scripts (bash and PowerShell) are parsed line by line;
+			// parse the script file the same way Inspect does for a cmd
+			// that references a wrapper script.
+			path := writeFile(t, "run.sh", tc.script+"\n")
+			info, err := Inspect("env PORT=${PORT} "+path, 12390)
+			if err != nil {
+				t.Fatalf("Inspect: %v", err)
+			}
+			if info.DefaultReasoningEffort != tc.want {
+				t.Errorf("DefaultReasoningEffort = %q, want %q", info.DefaultReasoningEffort, tc.want)
+			}
+		})
+	}
 }
 
 func TestInspectCRLFLineEndings(t *testing.T) {

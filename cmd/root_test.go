@@ -22,6 +22,8 @@ func TestRunFullPipeline(t *testing.T) {
 	modelPort := testutil.FreePort(t)
 	listenPort := testutil.FreePort(t)
 	listen := "127.0.0.1:" + listenPort
+	// Keep the reasoning-effort caps cache out of the real OS cache dir.
+	t.Setenv("LLAMA_SWAPPY_CAPS_FILE", filepath.Join(t.TempDir(), "caps.json"))
 
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	// |- block scalar: keeps backslashes in Windows paths literal and

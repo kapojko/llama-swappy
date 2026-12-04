@@ -1,0 +1,69 @@
+# ~/llama-swap-config.yaml
+
+# Automatically unload models after 30 minutes (1800 seconds) of inactivity
+globalTTL: 1800
+
+# Start assigning ports from 12390 (llama-server instances)
+startPort: 12390
+
+# Hardware monitor and logging
+monitor:
+  enabled: true
+  logDir: /home/yury/log/llama-swappy
+  interval: 5s
+  retentionDays: 7
+
+# Idle poweroff
+poweroff:
+  enabled: true
+  idleSeconds: 7200
+  command: /usr/bin/sudo -n /usr/bin/systemctl poweroff
+
+backup:
+  enabled: true
+  dir: /home/yury/src/llama-config    # mandatory when enabled; absolute path
+  #machineName: workpc             # optional; derived from host name + OS if omitted
+
+models:
+  qwen3.8-27b:
+    enabled: false
+    name: "Qwen3.8-27B"
+    # 'env' sets the variable, and the presence of ${PORT} satisfies the validator
+    cmd: env PORT=${PORT} /home/yury/run_qwen3.8-27b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  daisyrose-27b:
+    name: "DaisyRose-27B"
+    cmd: env PORT=${PORT} /home/yury/run_daisyrose-27b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  qwen4-35b-a3b:
+    name: "Qwen4-35B-A3B"
+    cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  ornith-1.5-9b:
+    name: "Ornith-1.5-9B"
+    cmd: env PORT=${PORT} /home/yury/run_ornith-1.5-9b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  swift-1.5-qwen3.8-27b:
+    enabled: false
+    name: "Swift 1.5 Qwen3.8-27B"
+    cmd: env PORT=${PORT} /home/yury/run_swift-1.5-qwen3.8-27b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  ling-3.0-tiny-np8:
+    name: "Ling-3.0-tiny (np8)"
+    cmd: env PORT=${PORT} /home/yury/run_ling-3.0-tiny_np8.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  nemotron-3.5-bolt-74b-a9b:
+    name: "Nemotron 3.5 Bolt 74B-A9B"
+    cmd: env PORT=${PORT} /home/yury/run_nemotron-3.5-bolt-74b-a9b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  swift-1.5-qwen3.8-flash-next:
+    name: "Swift 1.5 Qwen3.8-Flash-Next"
+    cmd: env PORT=${PORT} /home/yury/run_swift-1.5-qwen3.8-flash-next_strata.sh
+    proxy: http://127.0.0.1:${PORT}

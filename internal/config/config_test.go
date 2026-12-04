@@ -107,7 +107,7 @@ func TestLoadExampleFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load example: %v", err)
 	}
-	want := []string{"qwen3.8-27b", "ornith-1.5-9b", "ornith-1.5-9b-np4", "swift-1.5-qwen3.8-27b"}
+	want := []string{"daisyrose-27b", "qwen4-35b-a3b"}
 	if len(c.Models) < len(want) {
 		t.Fatalf("len(Models) = %d, want at least %d", len(c.Models), len(want))
 	}

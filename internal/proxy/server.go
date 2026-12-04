@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"llama-swappy/internal/caps"
 	"llama-swappy/internal/config"
 	"llama-swappy/internal/inspect"
 	"llama-swappy/internal/model"
@@ -69,6 +70,10 @@ type Server struct {
 	infos map[string]inspect.Info
 	mon   *monitor.Monitor
 	po    *poweroff.Poweroff
+	// caps holds the per-model chat template reasoning-effort caps
+	// (probed after a load, cached across restarts); nil disables the
+	// caps fields in /llama-swappy/info.
+	caps *caps.Store
 }
 
 // New creates the proxy Server. infos holds the metadata parsed at
@@ -77,15 +82,16 @@ type Server struct {
 // optional hardware monitor; nil means monitoring is disabled in the
 // config and the monitor endpoint reports that. po is the optional idle
 // poweroff counter; nil means the feature is disabled and /info
-// reports that.
-func New(cfg *config.Config, mgr *model.Manager, log *slog.Logger, infos map[string]inspect.Info, mon *monitor.Monitor, po *poweroff.Poweroff) *Server {
+// reports that. caps is the optional reasoning-effort caps store; nil
+// means no caps are reported.
+func New(cfg *config.Config, mgr *model.Manager, log *slog.Logger, infos map[string]inspect.Info, mon *monitor.Monitor, po *poweroff.Poweroff, capsStore *caps.Store) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
 	if infos == nil {
 		infos = map[string]inspect.Info{}
 	}
-	return &Server{cfg: cfg, mgr: mgr, log: log, infos: infos, mon: mon, po: po}
+	return &Server{cfg: cfg, mgr: mgr, log: log, infos: infos, mon: mon, po: po, caps: capsStore}
 }
 
 type apiError struct {
@@ -213,6 +219,17 @@ type modelInfo struct {
 	MaxTokens   int      `json:"maxTokens,omitempty"`
 	Reasoning   *bool    `json:"reasoning,omitempty"`
 	Input       []string `json:"input"`
+	// DefaultReasoningEffort is the effort level the run script sets
+	// as the server-side default (--reasoning-effort or
+	// --chat-template-kwargs); omitted when the script declares none.
+	DefaultReasoningEffort string `json:"defaultReasoningEffort,omitempty"`
+	// ReasoningEffortLevels / ReasoningEffortRejected are the chat
+	// template's reasoning-effort capabilities as probed from the
+	// loaded engine's /props endpoint (cached across restarts);
+	// omitted when the caps are unknown (model never loaded, engine
+	// without the endpoint, or an older llama.cpp build).
+	ReasoningEffortLevels   []string `json:"reasoningEffortLevels,omitempty"`
+	ReasoningEffortRejected []string `json:"reasoningEffortRejected,omitempty"`
 }
 
 // currentModel is the loaded model in the info response.
@@ -274,6 +291,13 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 		mi.Slots = s.infos[key].Slots
 		mi.Reasoning = s.infos[key].Reasoning
 		mi.MaxTokens = inspect.MaxTokens(def.MaxTokens, s.infos[key])
+		mi.DefaultReasoningEffort = s.infos[key].DefaultReasoningEffort
+		if s.caps != nil {
+			if c, ok := s.caps.Get(key, caps.CmdHash(def.Cmd)); ok {
+				mi.ReasoningEffortLevels = c.Levels
+				mi.ReasoningEffortRejected = c.Rejected
+			}
+		}
 		resp.Models = append(resp.Models, mi)
 	}
 	if key, remaining, ok := s.mgr.IdleInfo(); ok {

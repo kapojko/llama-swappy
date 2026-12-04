@@ -1,4 +1,8 @@
 # ~/llama-swap-config.yaml
+#
+# Example configuration. The models below reference the launch scripts
+# shipped in this directory (real scripts from the author's machines);
+# adjust the paths to your own.
 
 # Automatically unload models after 30 minutes (1800 seconds) of inactivity
 globalTTL: 1800
@@ -28,37 +32,30 @@ startPort: 12390
 #poweroff:
 #  enabled: true
 #  idleSeconds: 3600
-#  # command: /usr/bin/systemctl poweroff   # default on Linux; required elsewhere
+#  # command: /usr/bin/sudo -n /usr/bin/systemctl poweroff   # default on Linux; required elsewhere
 
 # Each model also takes an optional `enabled` key: `enabled: false` keeps
 # the model configured but never loadable (requests for it get
 # 403 "disabled" and GET /v1/models hides it). Omitted (or `true`)
 # means the model is usable.
 models:
-  qwen3.8-27b:
-    name: "Qwen3.8-27B"
-    # enabled: false    # optional; switch this model off
+  daisyrose-27b:
+    name: "DaisyRose-27B"
     # Linux: 'env' sets the variable, and the script uses ${PORT:-12380}
-    cmd: env PORT=${PORT} /home/yury/run_qwen3.8-27b.sh
-    # Windows: the script declares param([int]$Port) and receives the port
-    # as -Port ${PORT}
-    # cmd: powershell -NoProfile -ExecutionPolicy Bypass -File C:\run\run_qwen3.8-27b.ps1 -Port ${PORT}
+    cmd: env PORT=${PORT} /home/yury/run_daisyrose-27b.sh
     proxy: http://127.0.0.1:${PORT}
 
-  ornith-1.5-9b:
-    name: "Ornith 1.5 9B"
-    cmd: env PORT=${PORT} /home/yury/run_ornith_1.5_9B.sh
+  qwen4-35b-a3b:
+    name: "Qwen4-35B-A3B"
+    cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b.sh
     proxy: http://127.0.0.1:${PORT}
 
-  ornith-1.5-9b-np4:
-    name: "Ornith 1.5 9B (np4)"
-    cmd: env PORT=${PORT} /home/yury/run_ornith_1.5_9B_np4.sh
-    proxy: http://127.0.0.1:${PORT}
-
-  swift-1.5-qwen3.8-27b:
-    name: "Swift 1.5 Qwen3.8-27B"
-    cmd: env PORT=${PORT} /home/yury/run_swift-1.5-qwen3.8-27b.sh
-    proxy: http://127.0.0.1:${PORT}
+  # Windows: the script declares param([int]$Port) and receives the port
+  # as -Port ${PORT}; see run_qwen3.8-27b.ps1 for the template.
+  # qwen3.8-27b:
+  #   name: "Qwen3.8-27B"
+  #   cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\run\run_qwen3.8-27b.ps1 -Port ${PORT}
+  #   proxy: http://127.0.0.1:${PORT}
 
 # --- Optional: config backup (off by default) ---------------------------------
 # Mirrors the config file and every referenced launch script into

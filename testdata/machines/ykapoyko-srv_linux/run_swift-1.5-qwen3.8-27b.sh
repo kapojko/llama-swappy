@@ -1,10 +1,10 @@
 #!/bin/bash
 
 # Paths
-MODEL_PATH="$HOME/models/ISTA-DASLab--Qwen3.8-27B-GSQ-RCO-GGUF/Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"
+MODEL_PATH="/home/yury/models/ukisai--Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF/Swift-1.5-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"
 SERVER_BIN="$HOME/llama.cpp/build/bin/llama-server"
 
-# Port: first positional argument (like the -Port parameter of the PowerShell
+# Port: first positional argument (like the -Port parameter of the Windows
 # scripts), else the PORT environment variable, else the default.
 PORT="${1:-${PORT:-12380}}"
 
@@ -24,28 +24,22 @@ SERVER_ARGS=(
     --host 0.0.0.0
     --port "$PORT"
 
-    --n-gpu-layers all
+    -ngl all
     -kvo
     --fit off
     -fa on
+    --device ROCm0
 
-    #-c 98304
     -c 114688
-    #-c 122880
-    #-c 131072
-    #-ctk q8_0 -ctv q8_0
     -ctk q5_1 -ctv q5_1
-    #-ctk q4_0 -ctv q4_0
     -np 1
-    #-b 1024 -ub 512
+
     -b 2048 -ub 512
-    #-b 4096 -ub 1024
 
     --spec-type draft-mtp
     --spec-draft-n-max 3
-    #--spec-draft-p-min 0.65
     --n-gpu-layers-draft all
-    #--spec-draft-type-k q4_0 --spec-draft-type-v q4_0
+    --spec-draft-type-k q4_0 --spec-draft-type-v q4_0
 
     --reasoning on
     --reasoning-preserve
@@ -61,11 +55,9 @@ SERVER_ARGS=(
 
     --threads $(nproc)
     --cache-ram 16384
-
-    #-lv 4
 )
 
-# Run the server. exec matters: it replaces this shell with the server, so the
-# server itself is llama-swappy's direct child and its signals reach it directly
-# instead of a wrapper that dies first (see README, "Run scripts on Unix").
+# Run the server. exec matters: llama-server replaces this shell and becomes
+# llama-swappy's direct child, so SIGTERM reaches it directly and llama-swappy's
+# SIGTERM -> SIGKILL escalation applies to the real process.
 exec "$SERVER_BIN" "${SERVER_ARGS[@]}"

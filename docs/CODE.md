@@ -203,7 +203,10 @@ endpoint itself (never proxied to a model; any other method gets 405):
   `enabled: false` — `input` — `["text"]`, plus `"image"` when the run
   script declares an image reader — plus derived fields; `contextSize` is
   the per-request context, `slots` the parallel slot count, both
-  omitted when unknown). Intended for
+  omitted when unknown — plus the reasoning-effort fields
+  `defaultReasoningEffort` (script-derived) and `reasoningEffortLevels`
+  / `reasoningEffortRejected` (probed from the engine, cached; see
+  Reasoning-effort caps below). Intended for
   clients such as the pi agent to configure models automatically.
 - `GET /v1/models` — the standard OpenAI model list, so generic
   OpenAI clients can discover the enabled model keys (models
@@ -245,9 +248,13 @@ times. Derived fields: `contextSize` (`-c` / `--ctx-size`, divided by
 the parallel slot count — see below), `slots` (`-np` / `--parallel`,
 omitted when the flag is absent; llama-server's own default applies —
 a single slot on older builds, auto on newer ones),
-`reasoning` (`--reasoning on|off`, bare flag = on), and `maxTokens`
+`reasoning` (`--reasoning on|off`, bare flag = on), `maxTokens`
 (explicit per-model `maxTokens` config > script `--max-tokens` >
-`min(32768, contextSize/2)`). `input` is derived from the image reader:
+`min(32768, contextSize/2)`), and `defaultReasoningEffort`
+(`--reasoning-effort LEVEL` or `--chat-template-kwargs
+{"reasoning_effort": "..."}`, the last uncommented occurrence wins;
+`default` and unknown values are ignored, so only real levels
+`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` are reported). `input` is derived from the image reader:
 `-mm`/`--mmproj` (llama-server with an mmproj file) or `--vision`
 (Strata, also accepting a device name or on/off) add `"image"` to
 `["text"]`. Because llama-server divides the total
@@ -266,6 +273,30 @@ llama-swappy-metadata {}`) are both parsed as plain flags. Hint values
 must be literal numbers. A hint line can also declare an image reader
 (`--vision` for Strata, `-mm`/`--mmproj` for llama-server) when the
 real flag lives in the runner's own config file.
+
+## Reasoning-effort caps (optional)
+
+Recent llama.cpp builds probe their jinja chat template at model load
+and report the outcome via `GET /props` as `chat_template_caps`:
+`reasoning_effort_levels` lists the `reasoning_effort` values the
+template renders distinctly (`none` disables thinking),
+`reasoning_effort_rejected` the ones it raises on — requests naming a
+rejected level are answered 400 by llama-server. Clients such as the pi
+agent use this to offer only valid thinking levels per model.
+
+`internal/caps` probes the freshly loaded model's `/props` endpoint
+(right after readiness, in its own goroutine from the manager's
+`EventLoaded` callback, so the manager lock is never held for an HTTP
+request) and caches the result: in memory, plus a JSON file in the OS
+cache dir (`os.UserCacheDir()/llama-swappy/caps.json`; overridden by
+`LLAMA_SWAPPY_CAPS_FILE`, memory-only when no dir can be resolved).
+Each entry is bound to a hash of the model's `cmd`, so an engine or
+script change invalidates it; every successful probe overwrites the
+entry (with the engine's `build_info` and a timestamp). The probe is
+best-effort and bounded (3s): the engine may not be llama.cpp at all
+(e.g. Strata), the endpoint may be absent (older builds) or unparsable —
+all of those simply leave the model without caps, and `/llama-swappy/info`
+omits the fields. A corrupt cache file starts empty.
 
 ## Hardware monitoring (optional)
 
@@ -453,6 +484,8 @@ section is always valid).
 - `internal/inspect` — model metadata parsing from run scripts
   (`ScriptTokens` also exposes the wrapper-script paths referenced by a cmd,
   used by config backup)
+- `internal/caps` — chat template reasoning-effort caps: `/props` probe
+  of the loaded engine plus the cross-restart JSON cache in the OS cache dir
 - `internal/backup` — optional per-machine config backup (config file +
   referenced launch scripts), reconciled at startup with a CHANGELOG
 - `internal/model` — model lifecycle (start, readiness, idle, stop;

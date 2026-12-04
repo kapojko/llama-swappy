@@ -1,0 +1,36 @@
+# llama-swap-config.yaml
+# Start with:
+#   llama-swappy --config D:\Programs\Scripts\llamacpp\llama-swap-config.yaml --listen 127.0.0.1:12380
+
+# Automatically unload models after 30 minutes (1800 seconds) of inactivity
+globalTTL: 1800
+
+# Start assigning ports from 12390 (llama-server instances)
+startPort: 12390
+
+# Optional hardware monitoring: samples GPUs (0-N), CPU, RAM and NVMe
+# devices every `interval`, writes JSONL logs to `logDir` (one file per
+# day, old files deleted after `retentionDays`) and serves
+# GET /llama-swappy/monitor.
+# Note: GPU values come from NVML, so on this Intel Arc machine the GPU
+# section stays empty; CPU/RAM/NVMe are still sampled and logged.
+monitor:
+  enabled: true
+  logDir: D:/Programs/Scripts/llamacpp/log
+  interval: 5s
+  retentionDays: 7
+
+models:
+  ornith-1.5-9b:
+    name: "Ornith 1.5 9B"
+    # Windows: the script declares param([int]$Port) and receives the port
+    # as -Port ${PORT}
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_ornith-1.5-9b.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+# --- Config backup ------------------------------------------------------------
+# Mirrors the config file and every referenced launch script into
+# <dir>/<machineName>/ at startup (machineName derived from hostname + OS).
+backup:
+  enabled: true
+  dir: D:/Source/llama-config

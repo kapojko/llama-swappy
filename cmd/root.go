@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"llama-swappy/internal/backup"
+	"llama-swappy/internal/caps"
 	"llama-swappy/internal/config"
 	"llama-swappy/internal/inspect"
 	"llama-swappy/internal/model"
@@ -49,6 +50,43 @@ func init() {
 // Execute runs the CLI.
 func Execute() error {
 	return rootCmd.Execute()
+}
+
+// capsStorePath is the reasoning-effort caps cache file location.
+// LLAMA_SWAPPY_CAPS_FILE overrides it (used by tests); when the OS
+// cache dir cannot be resolved the result is "" and the cache stays
+// in memory only.
+func capsStorePath(log *slog.Logger) string {
+	if p := os.Getenv("LLAMA_SWAPPY_CAPS_FILE"); p != "" {
+		return p
+	}
+	p, err := caps.DefaultPath()
+	if err != nil {
+		log.Warn("caps cache: no cache dir available, keeping caps in memory only", "err", err)
+		return ""
+	}
+	return p
+}
+
+// probeModelCaps asks the freshly loaded model's engine for its chat
+// template's reasoning-effort capabilities (llama-server's /props;
+// absent on other engines and older builds) and caches the result.
+// Best-effort: a failed probe keeps whatever the cache holds.
+func probeModelCaps(log *slog.Logger, store *caps.Store, cfg *config.Config, key string) {
+	def, ok := cfg.Models[key]
+	if !ok {
+		return
+	}
+	c, ok := caps.Probe(context.Background(), def.ProxyURL(cfg.StartPort))
+	if !ok {
+		log.Debug("caps probe: engine reported no chat template caps", "model", key)
+		return
+	}
+	if err := store.Set(key, caps.CmdHash(def.Cmd), c); err != nil {
+		log.Warn("caps cache: persist failed", "model", key, "err", err)
+		return
+	}
+	log.Info("caps probe", "model", key, "levels", c.Levels, "rejected", c.Rejected, "engine", c.EngineVersion)
 }
 
 // syncConfigBackup mirrors the current configuration (the config file
@@ -125,6 +163,9 @@ func run(ctx context.Context, cfgPath, listen string) error {
 		if info.Vision != nil {
 			attrs = append(attrs, "vision", *info.Vision)
 		}
+		if info.DefaultReasoningEffort != "" {
+			attrs = append(attrs, "defaultReasoningEffort", info.DefaultReasoningEffort)
+		}
 		log.Info("model metadata", attrs...)
 	}
 	// Config backup is fully optional and runs once at startup: it
@@ -162,21 +203,27 @@ func run(ctx context.Context, cfgPath, listen string) error {
 		po.SetAction(mon.PoweroffAction)
 		log.Info("idle poweroff enabled", "idleSeconds", cfg.Poweroff.IdleSeconds, "command", po.Command())
 	}
+	// The reasoning-effort caps cache lives in the OS cache dir so a
+	// model's chat template capabilities survive restarts; clients see
+	// them in /llama-swappy/info before the model loads again.
+	capsStore := caps.New(log, capsStorePath(log))
 	// The manager's lifecycle events feed the monitor log and the
 	// poweroff counter. OnEvent runs with the manager's lock held, so
-	// the handlers must not block or call back into the manager.
+	// the handlers must not block or call back into the manager: the
+	// caps probe (a short HTTP request) runs in its own goroutine.
 	onEvent := func(action, key string) {
 		mon.ModelEvent(action, key)
 		switch action {
 		case model.EventLoaded:
 			po.OnLoaded()
+			go probeModelCaps(log, capsStore, cfg, key)
 		case model.EventUnloaded:
 			po.OnUnloaded()
 		}
 	}
 	mgr := model.New(cfg, model.Options{Logger: log, Out: os.Stdout, OnEvent: onEvent})
 	defer mgr.Close()
-	server := proxy.New(cfg, mgr, log, infos, mon, po)
+	server := proxy.New(cfg, mgr, log, infos, mon, po, capsStore)
 
 	// The app start is the first application-side record of the
 	// monitor's JSONL log (no-op when monitoring is disabled).

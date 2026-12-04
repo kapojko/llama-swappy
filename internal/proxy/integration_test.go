@@ -111,6 +111,8 @@ models:
 	pc := exec.Command(appBin, "--config", cfgPath, "--listen", "127.0.0.1:"+listenPort)
 	pc.Stdout = &appOut
 	pc.Stderr = &appOut
+	// Keep the reasoning-effort caps cache out of the real OS cache dir.
+	pc.Env = append(os.Environ(), "LLAMA_SWAPPY_CAPS_FILE="+filepath.Join(dir, "caps.json"))
 	if err := pc.Start(); err != nil {
 		t.Fatalf("start app: %v", err)
 	}

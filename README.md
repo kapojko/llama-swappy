@@ -47,10 +47,10 @@ GET /llama-swappy/info
 
 ```json
 {
-  "version": "1.13",
+  "version": "1.16",
   "current": {
-    "key": "qwen3.8-27b",
-    "name": "Qwen3.8-27B",
+    "key": "qwen4-35b-a3b",
+    "name": "Qwen4-35B-A3B",
     "secondsToUnload": 843
   },
   "poweroff": {
@@ -61,14 +61,17 @@ GET /llama-swappy/info
   },
   "models": [
     {
-      "key": "qwen3.8-27b",
-      "name": "Qwen3.8-27B",
+      "key": "qwen4-35b-a3b",
+      "name": "Qwen4-35B-A3B",
       "enabled": true,
-      "contextSize": 36864,
-      "slots": 4,
-      "maxTokens": 18432,
+      "contextSize": 262144,
+      "slots": 1,
+      "maxTokens": 32768,
       "reasoning": true,
-      "input": ["text"]
+      "input": ["text", "image"],
+      "defaultReasoningEffort": "high",
+      "reasoningEffortLevels": ["none", "low", "high", "xhigh"],
+      "reasoningEffortRejected": ["minimal", "medium", "max"]
     }
   ]
 }
@@ -86,7 +89,10 @@ GET /llama-swappy/info
 - Per-model fields are derived at startup by parsing the model's run
   script (or the `cmd` line itself when there is no wrapper script):
   `contextSize` from `-c`/`--ctx-size` (last uncommented occurrence),
-  `slots` from `-np`/`--parallel`, `reasoning` from `--reasoning`, and
+  `slots` from `-np`/`--parallel`, `reasoning` from `--reasoning`,
+  `defaultReasoningEffort` from `--reasoning-effort` or
+  `--chat-template-kwargs {"reasoning_effort": "..."}` (the effort
+  level the server uses when a client does not request one), and
   `maxTokens` from an optional per-model `maxTokens` config value, else
   the script's `--max-tokens`, else `min(32768, contextSize/2)`.
   Because llama-server divides the total `-c` value equally among the
@@ -98,6 +104,22 @@ GET /llama-swappy/info
   (an mmproj file) or a runner's `--vision` (Strata: bare, a device
   name, or on/off). Fields that could not be derived
   (script missing, not a text file, flag absent) are omitted.
+- `reasoningEffortLevels` and `reasoningEffortRejected` are the chat
+  template's reasoning-effort capabilities: the effort values the
+  template renders distinctly (`none` disables thinking) and the ones
+  it raises on (llama-server answers requests naming them with 400).
+  They are probed from the loaded model's `/props` endpoint right after
+  a load (recent llama.cpp builds report `chat_template_caps` there)
+  and cached in the OS cache dir, so clients can see them before the
+  model is loaded again: `%LOCALAPPDATA%\llama-swappy\caps.json` on
+  Windows, `~/.cache/llama-swappy/caps.json` on Linux. The cache entry
+  is bound to a hash of the model's `cmd` and is overwritten on every
+  successful probe. Engines without the endpoint (e.g. Strata) and
+  older llama.cpp builds are a normal outcome, not an error: the probe
+  is capped at 3s and its failure is logged at debug level only, so
+  the model loads and serves normally and `/llama-swappy/info` simply
+  omits the fields. `LLAMA_SWAPPY_CAPS_FILE` overrides the cache file
+  location.
 - `GET /v1/models` returns the standard OpenAI model list with the
   enabled model keys (models set to `enabled: false` are hidden).
 - `POST /llama-swappy/unload` unloads the currently loaded model
@@ -380,9 +402,9 @@ reported as `model exited unexpectedly` because the crash watcher only sees
 the shell. With `exec` the server replaces the shell and becomes exactly the
 process llama-swappy started, watched and signals.
 
-Templates: `example/run_qwen3.8-27b.sh` (llama-server, one slot),
-`example/run_ornith_1.5_9B.sh`, `example/run_ornith_1.5_9B_np4.sh`
-(parallel slots) and `example/run_k2-horizon-7b.sh`.
+Templates: `example/run_daisyrose-27b.sh` and
+`example/run_qwen4-35b-a3b.sh` (llama-server, one slot, vision).
+`example/llama-swap-config.yaml` shows how to reference them.
 
 ### Running under systemd (Linux)
 
@@ -422,15 +444,17 @@ cmd: powershell -NoProfile -ExecutionPolicy Bypass -File C:\run\run_qwen3.8-27b.
 ```
 
 The script declares `param([int]$Port = 12380)` and receives llama-swappy's
-assigned port as `-Port`; see `example/run_qwen3.8-27b.ps1` for the template.
+assigned port as `-Port`; see `example/run_qwen3.8-27b.ps1` for the template
+(it also shows the `--reasoning-effort` / `--chat-template-kwargs` flags
+llama-swappy parses for `defaultReasoningEffort`).
 Do not hardcode the port in the script: it collides with the port
 llama-swappy itself listens on and prevents models from sharing `startPort`.
 
 ### Metadata hints in run scripts
 
-llama-swappy derives `contextSize`, `slots`, `reasoning`, `maxTokens`
-and whether the model reads images (`input`) for `/llama-swappy/info` by
-tokenizing every uncommented line of the run script.
+llama-swappy derives `contextSize`, `slots`, `reasoning`, `maxTokens`,
+`defaultReasoningEffort` and whether the model reads images (`input`) for
+`/llama-swappy/info` by tokenizing every uncommented line of the run script.
 When the real flags are hidden inside another tool's config (e.g. a runner
 that stores `-c`/`-np` in its own data directory), declare them with a no-op
 line that the shell ignores but llama-swappy parses:

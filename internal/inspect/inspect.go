@@ -43,6 +43,55 @@ type Info struct {
 	// --vision (Strata: bare, a device name, or on/off). nil means no
 	// image support was declared.
 	Vision *bool
+	// DefaultReasoningEffort is the reasoning effort level the script
+	// sets as the server-side default, from --reasoning-effort LEVEL or
+	// --chat-template-kwargs {"reasoning_effort": "..."} (the last
+	// uncommented occurrence wins). Empty means the script declares no
+	// default and the chat template's own default applies.
+	DefaultReasoningEffort string
+}
+
+// effortLevels are the reasoning effort levels llama-server and its
+// chat templates know ("none" disables thinking). "default" is the
+// --reasoning-effort spelling for "keep the template default" and is
+// deliberately not a level.
+var effortLevels = map[string]bool{
+	"none": true, "minimal": true, "low": true, "medium": true,
+	"high": true, "xhigh": true, "max": true,
+}
+
+// normalizeEffort returns val in lower case when it is a known
+// reasoning effort level, "" otherwise (so typos and "default" are
+// ignored rather than reported as a bogus default).
+func normalizeEffort(val string) string {
+	v := strings.ToLower(strings.TrimSpace(val))
+	if effortLevels[v] {
+		return v
+	}
+	return ""
+}
+
+// effortFromTemplateKwargs extracts the reasoning_effort key from a
+// --chat-template-kwargs value. Run scripts spell it as JSON, often
+// with escaped quotes (bash: {\"reasoning_effort\":\"high\"}, the
+// same literal text PowerShell single quotes pass through), but the
+// tokenizer has already consumed the double quotes as shell quoting
+// characters (and PowerShell strips its own single quotes), so the
+// surviving token is a key:value blob like {\"reasoning_effort:high\}.
+// Backslashes, leftover quotes and the JSON braces are normalized away
+// and the pairs are parsed leniently; a missing key or an unknown level
+// yields "".
+func effortFromTemplateKwargs(val string) string {
+	cleaned := strings.NewReplacer(`\`, "", `"`, "").Replace(val)
+	cleaned = strings.TrimPrefix(cleaned, "{")
+	cleaned = strings.TrimSuffix(cleaned, "}")
+	for _, pair := range strings.Split(cleaned, ",") {
+		key, value, ok := strings.Cut(pair, ":")
+		if ok && strings.TrimSpace(key) == "reasoning_effort" {
+			return normalizeEffort(value)
+		}
+	}
+	return ""
 }
 
 // MaxTokens resolves the per-response output token limit for a model:
@@ -274,6 +323,20 @@ func applyFlags(tokens []string, info *Info) {
 			if hasVal {
 				if n, err := strconv.Atoi(val); err == nil && n > 0 {
 					info.MaxTokens = n
+				}
+			}
+		case "--reasoning-effort":
+			// llama-server's own default-effort flag; "default" (and
+			// unknown values) leave the template default in place.
+			if hasVal {
+				if l := normalizeEffort(val); l != "" {
+					info.DefaultReasoningEffort = l
+				}
+			}
+		case "--chat-template-kwargs":
+			if hasVal {
+				if l := effortFromTemplateKwargs(val); l != "" {
+					info.DefaultReasoningEffort = l
 				}
 			}
 		case "--reasoning":
