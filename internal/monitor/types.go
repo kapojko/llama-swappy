@@ -1,5 +1,5 @@
 // Package monitor implements the optional hardware heartbeat of
-// llama-swappy: periodic sampling of GPUs, CPU, RAM and NVMe devices,
+// llama-swappy: periodic sampling of GPUs, CPU, RAM and disk devices,
 // JSONL logging with daily rotation, and the /llama-swappy/monitor
 // endpoint payload (current values, last-minute averages, daily and
 // weekly maxima).
@@ -76,28 +76,50 @@ type RAMSample struct {
 	SwapTotalMiB *uint64 `json:"swapTotalMiB,omitempty"`
 }
 
-// NVMESample is one NVMe device: its temperature where the platform
-// exposes it without privileges, and the read/write throughput since
-// the previous sample.
-type NVMESample struct {
-	Name    string   `json:"name"`
-	TempC   *float64 `json:"tempC,omitempty"`
-	ReadBps *float64 `json:"readBps,omitempty"`
-	WriteBps *float64 `json:"writeBps,omitempty"`
+// DiskKind is the interface family of a disk. The value is a plain
+// string (not a typed constant) so consumers can compare it without
+// importing anything; unknown buses are reported as "unknown" rather
+// than guessed.
+const (
+	// DiskKindNVMe is an NVMe namespace (Linux nvmeXnY, Windows with
+	// STORAGE_BUS_TYPE BusTypeNvme).
+	DiskKindNVMe = "nvme"
+	// DiskKindSATA is an SATA/ATA disk (Linux sdX, Windows
+	// BusTypeSata/BusTypeAta).
+	DiskKindSATA = "sata"
+	// DiskKindUnknown is a disk whose bus type the platform did not
+	// reveal (or a bus outside the nvme/sata families).
+	DiskKindUnknown = "unknown"
+)
+
+// DiskSample is one disk device: its interface family, its temperature
+// where the platform exposes it without privileges, whether it is a
+// rotating disk (HDD) where the platform knows, and the read/write
+// throughput since the previous sample. Fields the platform does not
+// provide are nil and omitted; the device itself is always listed once
+// it is detected, so a machine with an unreadable sensor still shows
+// the disk.
+type DiskSample struct {
+	Name       string   `json:"name"`
+	Kind       string   `json:"kind"`
+	TempC      *float64 `json:"tempC,omitempty"`
+	Rotational *bool    `json:"rotational,omitempty"`
+	ReadBps    *float64 `json:"readBps,omitempty"`
+	WriteBps   *float64 `json:"writeBps,omitempty"`
 }
 
-// Sample is one full heartbeat: all GPUs, the CPU, RAM, all NVMe
+// Sample is one full heartbeat: all GPUs, the CPU, RAM, all disk
 // devices and the model the proxy itself has loaded ("idle" when the
 // loader is up with nothing loaded). It is the unit stored in the
 // JSONL log and served by the monitor endpoint.
 type Sample struct {
-	Type  RecordType `json:"type"`
-	TS    time.Time  `json:"ts"`
-	GPUs  []GPUSample `json:"gpus,omitempty"`
-	CPU   *CPUSample `json:"cpu,omitempty"`
-	RAM   *RAMSample `json:"ram,omitempty"`
-	NVMes []NVMESample `json:"nvmes,omitempty"`
-	Model string     `json:"model"`
+	Type  RecordType   `json:"type"`
+	TS    time.Time    `json:"ts"`
+	GPUs  []GPUSample  `json:"gpus,omitempty"`
+	CPU   *CPUSample   `json:"cpu,omitempty"`
+	RAM   *RAMSample   `json:"ram,omitempty"`
+	Disks []DiskSample `json:"disks,omitempty"`
+	Model string       `json:"model"`
 }
 
 // FanStats is one GPU's fan activity over a statistics window,

@@ -36,18 +36,18 @@ func TestE2ELinuxSys(t *testing.T) {
 		deref64(ram.SwapUsedMiB), deref64(ram.SwapTotalMiB))
 }
 
-func TestE2ELinuxNVMe(t *testing.T) {
+func TestE2ELinuxDisks(t *testing.T) {
 	e2eEnabled(t)
-	n := newNVMeSource(testLogger()).(*linuxNVMe)
+	n := newDiskSource(testLogger()).(*linuxDisks)
 	n.sample() // seed the rate baselines
 	time.Sleep(500 * time.Millisecond)
 	devices := n.sample()
 	if len(devices) == 0 {
-		t.Skip("no NVMe devices visible (WSL hides the host disks; run on bare metal)")
+		t.Skip("no disk devices visible (WSL hides the host disks; run on bare metal)")
 	}
 	for _, s := range devices {
-		t.Logf("NVMe %s: temp=%vC read=%v B/s write=%v B/s", s.Name,
-			deref(s.TempC), deref(s.ReadBps), deref(s.WriteBps))
+		t.Logf("disk %s (%s): temp=%vC rotational=%v read=%v B/s write=%v B/s", s.Name, s.Kind,
+			deref(s.TempC), deref(s.Rotational), deref(s.ReadBps), deref(s.WriteBps))
 	}
 }
 

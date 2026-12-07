@@ -303,14 +303,14 @@ omits the fields. A corrupt cache file starts empty.
 The `monitor` config section (absent or `enabled: false` by default —
 when disabled, no hardware is accessed at all) starts a heartbeat
 sampler in `internal/monitor`: one sample per `interval` (default 5s)
-of all GPUs (0-N), CPU, RAM and all NVMe devices. The design follows
+of all GPUs (0-N), CPU, RAM and all disk devices. The design follows
 the strata-monitor fail-safe doctrine: a probe failure never kills
 the sampler — the affected field is omitted for that sample, and a
 permanently unavailable value is logged once, not once per sample
 (backends also run behind a `recover` guard).
 
 **Backends** (each in its own file, selected per platform at
-construction — `newGPUSources`/`newSystemSource`/`newNVMeSource`):
+construction — `newGPUSources`/`newSystemSource`/`newDiskSource`):
 
 - `gpu_nvml_windows.go` — NVIDIA via NVML on Windows. A thin
   `syscall.NewLazyDLL("nvml.dll")` wrapper of the ~12 flat C functions
@@ -340,16 +340,26 @@ construction — `newGPUSources`/`newSystemSource`/`newNVMeSource`):
   cards are watched.
 - `sys_linux.go` — CPU utilization from `/proc/stat` deltas, package
   temperature from the coretemp/k10temp hwmon sensors, RAM from
-  `/proc/meminfo`, NVMe throughput from `/proc/diskstats` sector
-  deltas paired with the hwmon `nvme` composite temperature by
-  controller (`nvme0n1` → `nvme0`).
+  `/proc/meminfo`. The disk source (`linuxDisks`) reads `/proc/diskstats`
+  sector deltas for every NVMe namespace and SATA disk and pairs each
+  with its hwmon temperature: the composite `nvme` sensor for NVMe
+  (`nvme0n1` → `nvme0`), the `drivetemp` sensor for SATA (mapped via
+  `hwmonX/device/block/<sdX>`; published by the drivetemp kernel
+  module, so the temperatures need no privileges — without the module
+  the SATA disks are still listed with throughput and the rotational
+  flag, only the temperature is omitted). SATA disks carry
+  `rotational` (HDD vs SSD).
 - `sys_windows.go` — CPU utilization from `GetSystemTimes` deltas,
-  RAM from `GlobalMemoryStatusEx`, NVMe drive list from the DOS device
-  namespace and throughput from `IOCTL_DISK_PERFORMANCE` deltas (the
-  perfmon disk counters). The IOCTL needs an elevated process; when
-  unprivileged, drives are still listed with the throughput fields
-  omitted. CPU temperature and NVMe temperatures are deliberately not
-  attempted on Windows ("omit where unavailable").
+  RAM from `GlobalMemoryStatusEx`. The disk source (`windowsDisks`)
+  lists the physical drives from the DOS device namespace and reads
+  three `FILE_ANY_ACCESS` ioctls on an `access=0` handle — no
+  elevation needed: `IOCTL_STORAGE_QUERY_PROPERTY` with
+  `StorageDeviceProperty` for the bus type (the NVMe/SATA `kind`) and
+  with `StorageDeviceTemperatureProperty` for the current temperature
+  (the read-only path the Windows Storage settings UI uses; it serves
+  NVMe and SATA alike), and `IOCTL_DISK_PERFORMANCE` for the
+  throughput deltas (the perfmon disk counters). CPU temperature is
+  deliberately not attempted on Windows ("omit where unavailable").
 - `gpu_nvml_stub.go` / `gpu_amd_stub.go` — the other platforms' nil
   backends. Linux + NVIDIA is a deliberate future extension point
   (NVML via purego, or the nvidia-smi subprocess).
@@ -376,7 +386,7 @@ maximized over the samples where it is present (absent everywhere →
 stays absent); GPUs are paired by their stable ID when the sample has
 one, else by `Index` (so logs written before IDs existed still pair
 by index among themselves, and a renumbered card never merges into
-another card's row), NVMe devices by `Name` (across samples, so
+another card's row), disk devices by `Name` (across samples, so
 devices appearing/disappearing keep their own rows). It is implemented
 by reflection over the sample structs, so new fields participate
 automatically. Log files are decoded with an mtime/size cache keyed
@@ -400,10 +410,11 @@ failure never fabricates a delta, a switch or spinning time). Only
 GPUs that reported a tachometer at least once get a row, so machines
 whose GPUs have no RPM query (NVML) have no fan stats.
 
-Hardware tests are opt-in (`LLAMA_SWAPPY_E2E=1` env var): the NVML
-and Windows/proc backends run against the real machine, the AMD sysfs
-backend has fake-sysfs unit tests (Linux only) plus a real-hardware
-e2e, and everything else (config validation, writer rotation and
+Hardware tests are opt-in (`LLAMA_SWAPPY_E2E=1` env var): the NVML,
+Windows/proc and disk backends run against the real machine, the AMD
+sysfs backend has fake-sysfs unit tests (Linux only) plus a
+real-hardware e2e, the Linux disk source has fake-`/proc/diskstats`
++ fake-hwmon-tree unit tests, and everything else (config validation, writer rotation and
 retention with a fake clock, aggregation, endpoint shapes, manager
 event wiring) is covered by hermetic unit tests.
 

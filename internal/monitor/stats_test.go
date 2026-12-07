@@ -8,7 +8,7 @@ import (
 )
 
 func f64p(v float64) *float64 { return &v }
-func u64p(v uint64) *uint64 { return &v }
+func u64p(v uint64) *uint64   { return &v }
 
 func TestCombineAvgAndMax(t *testing.T) {
 	base := time.Now()
@@ -17,7 +17,7 @@ func TestCombineAvgAndMax(t *testing.T) {
 			Type: SampleType, TS: base, Model: "m1",
 			GPUs: []GPUSample{{Index: 0, Name: "g", TempC: tempA, UtilPct: util},
 				{Index: 1, Name: "g", TempC: tempB}},
-			NVMes: []NVMESample{{Name: "nvme0n1", ReadBps: f64p(10)}},
+			Disks: []DiskSample{{Name: "nvme0n1", Kind: DiskKindNVMe, ReadBps: f64p(10)}},
 		}
 	}
 	a := mk(f64p(40), f64p(50), f64p(10))
@@ -42,8 +42,8 @@ func TestCombineAvgAndMax(t *testing.T) {
 	if got := *max.GPUs[0].UtilPct; got != 30 {
 		t.Errorf("max GPU0 util = %v, want 30", got)
 	}
-	if got := *max.NVMes[0].ReadBps; got != 10 {
-		t.Errorf("max nvme read = %v, want 10", got)
+	if got := *max.Disks[0].ReadBps; got != 10 {
+		t.Errorf("max disk read = %v, want 10", got)
 	}
 	if max.Model != "m1" || max.Type != SampleType {
 		t.Errorf("max meta = %q/%q, want m1/sample", max.Model, max.Type)

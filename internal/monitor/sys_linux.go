@@ -21,8 +21,8 @@ import (
 // coretemp/k10temp class of hwmon sensors (the package temperature),
 // the hottest one wins.
 
-// linuxSys holds the previous counters: both utilization and
-// throughput are rates, i.e. deltas between samples.
+// linuxSys holds the previous counters: utilization is a rate, i.e. a
+// delta between samples.
 type linuxSys struct {
 	log *slog.Logger
 
@@ -30,11 +30,10 @@ type linuxSys struct {
 		total, idle uint64
 		has         bool
 	}
-	prevDisk map[string][2]int64 // nvme disk -> {readBytes, writeBytes}
 }
 
 func newSystemSource(log *slog.Logger) sysSource {
-	return &linuxSys{log: log, prevDisk: map[string][2]int64{}}
+	return &linuxSys{log: log}
 }
 
 func (s *linuxSys) name() string { return "linux-proc" }
@@ -163,49 +162,108 @@ func (s *linuxSys) ram(path string) *RAMSample {
 // alias (nvme0c0n1).
 var nvmeDiskRe = regexp.MustCompile(`^nvme\d+n\d+$`)
 
-// linuxNVMe is the Linux NVMe source.
-type linuxNVMe struct {
-	log *slog.Logger
-	sys *linuxSys
+// sataDiskRe matches whole SATA/ATA disks in /proc/diskstats ("sda"),
+// excluding partitions (sda1). USB sticks are real sdX block devices
+// too and are reported like any other disk.
+var sataDiskRe = regexp.MustCompile(`^sd[a-z]+$`)
+
+// linuxDisks is the Linux disk source: every NVMe namespace and SATA
+// disk from /proc/diskstats, with throughput (sector-counter deltas)
+// and temperature (hwmon sensors). The paths are fields so tests can
+// point the source at a fake tree.
+type linuxDisks struct {
+	log       *slog.Logger
+	diskstats string
+	hwmonDir  string
+	blockDir  string
+	prev      map[string][2]int64 // disk -> {readBytes, writeBytes}
 }
 
-func newNVMeSource(log *slog.Logger) nvmeSource {
-	return &linuxNVMe{log: log, sys: &linuxSys{log: log, prevDisk: map[string][2]int64{}}}
+func newDiskSource(log *slog.Logger) diskSource {
+	return &linuxDisks{
+		log:       log,
+		diskstats: "/proc/diskstats",
+		hwmonDir:  "/sys/class/hwmon",
+		blockDir:  "/sys/block",
+		prev:      map[string][2]int64{},
+	}
 }
 
-func (n *linuxNVMe) name() string { return "linux-nvme" }
+func (n *linuxDisks) name() string { return "linux-disks" }
 
-// sample pairs each NVMe disk's throughput (from /proc/diskstats)
-// with its temperature (from the hwmon "nvme" sensor of the same
-// controller) when one exists.
-func (n *linuxNVMe) sample() []NVMESample {
-	counters, err := readDiskstats("/proc/diskstats")
+// sample pairs each disk's throughput (from /proc/diskstats) with its
+// temperature (from the hwmon sensors) when one exists: the composite
+// "nvme" sensor for NVMe namespaces, the "drivetemp" sensor for SATA
+// disks. SATA disks also carry the rotational flag (HDD vs SSD).
+func (n *linuxDisks) sample() []DiskSample {
+	counters, err := readDiskstats(n.diskstats)
 	if err != nil {
 		return nil
 	}
-	temps := nvmeTemps("/sys/class/hwmon")
+	nvmeT := nvmeTemps(n.hwmonDir)
+	sataT := drivetempTemps(n.hwmonDir)
 	var disks []string
 	for name := range counters {
-		if nvmeDiskRe.MatchString(name) {
+		if nvmeDiskRe.MatchString(name) || sataDiskRe.MatchString(name) {
 			disks = append(disks, name)
 		}
 	}
 	sort.Strings(disks)
-	out := make([]NVMESample, 0, len(disks))
+	out := make([]DiskSample, 0, len(disks))
 	for _, disk := range disks {
-		s := NVMESample{Name: disk}
-		if i := strings.LastIndex(disk, "n"); i > 0 {
-			if t, ok := temps[nvmeController(disk)]; ok {
+		s := DiskSample{Name: disk}
+		if nvmeDiskRe.MatchString(disk) {
+			s.Kind = DiskKindNVMe
+			if i := strings.LastIndex(disk, "n"); i > 0 {
+				if t, ok := nvmeT[nvmeController(disk)]; ok {
+					s.TempC = f64ptr(t)
+				}
+			}
+		} else {
+			s.Kind = DiskKindSATA
+			if t, ok := sataT[disk]; ok {
 				s.TempC = f64ptr(t)
+			}
+			switch rot := readTrim(filepath.Join(n.blockDir, disk, "queue", "rotational")); rot {
+			case "1":
+				s.Rotational = boolptr(true)
+			case "0":
+				s.Rotational = boolptr(false)
 			}
 		}
 		cur := counters[disk]
-		if prev, has := n.sys.prevDisk[disk]; has {
+		if prev, has := n.prev[disk]; has {
 			s.ReadBps = f64ptr(float64(cur[0] - prev[0]))
 			s.WriteBps = f64ptr(float64(cur[1] - prev[1]))
 		}
-		n.sys.prevDisk[disk] = cur
+		n.prev[disk] = cur
 		out = append(out, s)
+	}
+	return out
+}
+
+// drivetempTemps maps each block device name ("sda") to its temperature
+// from the hwmon "drivetemp" sensors. The drivetemp kernel module
+// publishes one hwmon device per ATA disk; the link back to the block
+// device is hwmonX/device/block/<name>. Without the module loaded there
+// are no sensors and no temperatures (throughput still works).
+func drivetempTemps(hwmonDir string) map[string]float64 {
+	out := map[string]float64{}
+	for _, hw := range hwmonDirs(hwmonDir) {
+		if readTrim(filepath.Join(hw, "name")) != "drivetemp" {
+			continue
+		}
+		t, err := readMilli(filepath.Join(hw, "temp1_input"))
+		if err != nil {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(hw, "device", "block"))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			out[e.Name()] = t
+		}
 	}
 	return out
 }

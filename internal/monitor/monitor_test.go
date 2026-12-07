@@ -19,9 +19,9 @@ import (
 
 type fakeGPU struct{ out []GPUSample }
 
-func (f *fakeGPU) name() string       { return "fake-gpu" }
+func (f *fakeGPU) name() string        { return "fake-gpu" }
 func (f *fakeGPU) sample() []GPUSample { return f.out }
-func (f *fakeGPU) close()             {}
+func (f *fakeGPU) close()              {}
 
 type fakeSys struct{}
 
@@ -33,13 +33,13 @@ func (f *fakeSys) sample() (*CPUSample, *RAMSample) {
 	return &CPUSample{UtilPct: &util}, &RAMSample{TotalMiB: &total, UsedMiB: &used}
 }
 
-type fakeNVMe struct{}
+type fakeDisks struct{}
 
-func (f *fakeNVMe) name() string     { return "fake-nvme" }
-func (f *fakeNVMe) sample() []NVMESample {
+func (f *fakeDisks) name() string { return "fake-disks" }
+func (f *fakeDisks) sample() []DiskSample {
 	t := 40.5
 	r := 1024.0
-	return []NVMESample{{Name: "nvme0n1", TempC: &t, ReadBps: &r}}
+	return []DiskSample{{Name: "nvme0n1", Kind: DiskKindNVMe, TempC: &t, ReadBps: &r}}
 }
 
 // newTestMonitor builds a Monitor around the fakes, with the JSONL
@@ -56,7 +56,7 @@ func newTestMonitor(t *testing.T, interval time.Duration) (*Monitor, string) {
 		interval: interval,
 		gpus:     []gpuSource{&fakeGPU{out: []GPUSample{{Index: 0, Name: "fake", FanRPM: &fan}}}},
 		sys:      &fakeSys{},
-		nvme:     &fakeNVMe{},
+		disks:    &fakeDisks{},
 		writer:   newLogWriter(dir, 7, log),
 		stats:    newStatsReader(log, interval),
 		modelKey: "idle",

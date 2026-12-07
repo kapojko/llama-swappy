@@ -28,7 +28,7 @@ type Monitor struct {
 	interval time.Duration
 	gpus     []gpuSource
 	sys      sysSource
-	nvme     nvmeSource
+	disks    diskSource
 	writer   *logWriter // nil when no logDir is configured
 	stats    *statsReader
 
@@ -67,7 +67,7 @@ func New(cfg *config.MonitorConfig, log *slog.Logger) (*Monitor, error) {
 		interval: interval,
 		gpus:     newGPUSources(log),
 		sys:      newSystemSource(log),
-		nvme:     newNVMeSource(log),
+		disks:    newDiskSource(log),
 		modelKey: "idle",
 		ctx:      ctx,
 		cancel:   cancel,
@@ -190,8 +190,8 @@ func (m *Monitor) collect() Sample {
 		cpu, ram := guarded2(m.log, m.sys.name(), m.sys.sample)
 		s.CPU, s.RAM = cpu, ram
 	}
-	if m.nvme != nil {
-		s.NVMes = append(s.NVMes, guarded(m.log, m.nvme.name(), m.nvme.sample)...)
+	if m.disks != nil {
+		s.Disks = append(s.Disks, guarded(m.log, m.disks.name(), m.disks.sample)...)
 	}
 	return s
 }
@@ -295,13 +295,13 @@ func (m *Monitor) Status() Status {
 // downstream consumers can tell "new app, monitoring off" from
 // "monitoring on, no history yet".
 type Status struct {
-	Enabled           bool       `json:"enabled"`
-	Reason            string     `json:"reason,omitempty"`
-	Now               *Sample    `json:"now,omitempty"`
-	AvgMinute         *Sample    `json:"avgMinute,omitempty"`
-	MaxDay            *Sample    `json:"maxDay,omitempty"`
-	MaxWeek           *Sample    `json:"maxWeek,omitempty"`
-	FanDay            []FanStats `json:"fanDay,omitempty"`
-	FanWeek           []FanStats `json:"fanWeek,omitempty"`
-	HistoryAvailable  bool       `json:"historyAvailable"`
+	Enabled          bool       `json:"enabled"`
+	Reason           string     `json:"reason,omitempty"`
+	Now              *Sample    `json:"now,omitempty"`
+	AvgMinute        *Sample    `json:"avgMinute,omitempty"`
+	MaxDay           *Sample    `json:"maxDay,omitempty"`
+	MaxWeek          *Sample    `json:"maxWeek,omitempty"`
+	FanDay           []FanStats `json:"fanDay,omitempty"`
+	FanWeek          []FanStats `json:"fanWeek,omitempty"`
+	HistoryAvailable bool       `json:"historyAvailable"`
 }

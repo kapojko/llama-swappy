@@ -47,7 +47,7 @@ GET /llama-swappy/info
 
 ```json
 {
-  "version": "1.16",
+  "version": "1.17",
   "current": {
     "key": "qwen4-35b-a3b",
     "name": "Qwen4-35B-A3B",
@@ -137,7 +137,7 @@ GET /llama-swappy/info
 
 An optional heartbeat sampler modeled after the strata-monitor box
 heartbeat monitors 0-N GPUs, the CPU, RAM
-and all NVMe devices, and (when a `logDir` is configured) writes one
+and all disk devices, and (when a `logDir` is configured) writes one
 JSONL line per sample plus `model_loaded`/`model_unloaded` records to
 `monitor-YYYY-MM-DD.jsonl` — so the hardware timeline and the model
 timeline share one file that survives crashes (every line is synced to
@@ -160,9 +160,15 @@ NVIDIA GPUs on Windows, and plain sysfs reads for AMD GPUs on Linux
 VRAM and DPM clocks as files — no process is spawned and the
 multi-query `amd-smi` interface is deliberately never used). CPU
 utilization comes from the kernel CPU-time counters, RAM from the
-OS memory status, NVMe throughput from the kernel disk counters.
-Values a platform or driver does not offer are simply omitted (e.g.
-CPU temperature and NVMe temperatures on Windows without elevation).
+OS memory status. Disk temperature and throughput come from the
+kernel disk interfaces without privileges on either platform: on Linux
+from `/proc/diskstats` plus the hwmon sensors (the `nvme` composite for
+NVMe, the `drivetemp` module for SATA — autoload via
+`/etc/modules-load.d/drivetemp.conf`; without the module the SATA disks
+are still listed, only their temperature is omitted), on Windows from
+the storage stack's read-only property ioctls (no elevation needed,
+NVMe and SATA alike). Values a platform or driver does not offer are
+simply omitted (e.g. CPU temperature on Windows).
 
 ```GET /llama-swappy/monitor``` answers (always registered — with
 monitoring disabled it returns `200` with `{"enabled":false,
@@ -173,7 +179,7 @@ app without the endpoint"):
 {
   "enabled": true,
   "now": { "ts": "...", "gpus": [...], "cpu": {...}, "ram": {...},
-           "nvmes": [...], "model": "idle" },
+           "disks": [...], "model": "idle" },
   "avgMinute": { ... },
   "maxDay": { ... },
   "maxWeek": { ... },
@@ -189,7 +195,7 @@ minute (in memory), `maxDay`/`maxWeek` the maxima over today's log
 file and the last seven files (omitted when logging is not
 configured). GPU samples are paired by their stable identity — the
 GPU serial/UUID where the platform provides one, else the index (old
-logs without IDs still pair by index among themselves), NVMe samples
+logs without IDs still pair by index among themselves), disk samples
 by name — so 0-N devices are tracked individually even across DRM
 renumbering. Fields: per GPU — temperature(s), utilization %, VRAM
 used/total MiB, power W, fan (rpm on AMD, % on AMD and NVIDIA),
@@ -197,8 +203,9 @@ fanRpmDelta (|Δrpm| against the previous sample — the fan-sweep
 witness; averaged over the minute and maximized over the
 day/week like any field), core/memory clock current/max MHz (the pair
 is the throttle witness); CPU — utilization %, temperature; RAM —
-used/total and swap used/total MiB; per NVMe — temperature,
-read/write B/s.
+used/total and swap used/total MiB; per disk — `kind` (nvme/sata/
+unknown), temperature, `rotational` (HDD vs SSD, where the platform
+knows) and read/write B/s.
 
 `fanDay`/`fanWeek` are the read-time fan statistics per GPU over the
 same windows (never written to the log): `switches` counts the
@@ -554,7 +561,7 @@ The monitor backends additionally have opt-in hardware tests, skipped
 unless `LLAMA_SWAPPY_E2E=1` is set, so the normal suite stays hermetic:
 
 ```bash
-# Windows (NVIDIA/NVML, CPU/RAM, NVMe) or Linux/WSL (proc, sysfs):
+# Windows (NVIDIA/NVML, CPU/RAM, disks) or Linux/WSL (proc, sysfs, disks):
 LLAMA_SWAPPY_E2E=1 go test ./internal/monitor -run E2E -v
 ```
 

@@ -63,23 +63,30 @@ func TestE2EWindowsSys(t *testing.T) {
 		deref64(ram.SwapUsedMiB), deref64(ram.SwapTotalMiB))
 }
 
-func TestE2EWindowsNVMe(t *testing.T) {
+func TestE2EWindowsDisks(t *testing.T) {
 	e2eEnabled(t)
-	n := newNVMeSource(testLogger()).(*nvmeWindows)
-	first := n.sample()
+	n := newDiskSource(testLogger()).(*windowsDisks)
+	n.sample() // seed the throughput baselines
 	time.Sleep(500 * time.Millisecond)
-	second := n.sample()
-	if len(second) == 0 {
+	devices := n.sample()
+	if len(devices) == 0 {
 		t.Skip("no physical drives listed")
 	}
-	for _, s := range second {
-		t.Logf("NVMe %s: read=%v B/s write=%v B/s", s.Name, deref(s.ReadBps), deref(s.WriteBps))
+	for _, s := range devices {
+		t.Logf("disk %s (%s): temp=%vC read=%v B/s write=%v B/s", s.Name, s.Kind,
+			deref(s.TempC), deref(s.ReadBps), deref(s.WriteBps))
+		// Kind and temperature are read with unprivileged FILE_ANY_ACCESS
+		// ioctls on both NVMe and SATA, so both must be present.
+		if s.Kind != DiskKindNVMe && s.Kind != DiskKindSATA {
+			t.Errorf("disk %s: kind = %q, want nvme or sata", s.Name, s.Kind)
+		}
+		if s.TempC == nil {
+			t.Errorf("disk %s: temperature missing", s.Name)
+		}
 	}
-	// Rate fields appear from the second sample on — unless the
-	// process is unprivileged, in which case they are legitimately
-	// absent (the device is still listed).
-	if first[0].ReadBps != nil && second[0].ReadBps == nil {
-		t.Errorf("first sample had rates, second did not")
+	// Rate fields appear from the second sample on.
+	if later := n.sample(); later[0].ReadBps == nil {
+		t.Errorf("throughput missing on a later sample")
 	}
 }
 

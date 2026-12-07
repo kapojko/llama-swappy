@@ -22,12 +22,14 @@ type sysSource interface {
 	sample() (*CPUSample, *RAMSample)
 }
 
-// nvmeSource samples all NVMe devices. Devices that exist but cannot
-// be read (e.g. no privileges on Windows) are reported with omitted
-// fields, so the endpoint still shows what is installed.
-type nvmeSource interface {
+// diskSource samples all disk devices (NVMe namespaces and SATA/ATA
+// disks on Linux; physical drives on Windows). Devices that exist but
+// cannot be read (e.g. a sensor the platform does not expose) are
+// reported with the unreadable fields omitted, so the endpoint still
+// shows what is installed.
+type diskSource interface {
 	name() string
-	sample() []NVMESample
+	sample() []DiskSample
 }
 
 // newGPUSources returns the GPU backends available on this platform.
@@ -82,3 +84,4 @@ func f64ptr(v float64) *float64 { return &v }
 func u32ptr(v uint32) *uint32   { return &v }
 func u64ptr(v uint64) *uint64   { return &v }
 func iptr(v int) *int           { return &v }
+func boolptr(v bool) *bool      { return &v }

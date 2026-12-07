@@ -18,7 +18,7 @@ import (
 // some samples is aggregated over the samples where it is present,
 // and a field missing everywhere stays missing.
 //
-// GPU samples are paired by Index and NVMe samples by Name across
+// GPU samples are paired by Index and disk samples by Name across
 // samples (the "0-N devices" rule: devices appearing later or
 // disappearing mid-window stay in their own rows).
 
@@ -204,7 +204,7 @@ func deepCopyValue(v reflect.Value) reflect.Value {
 }
 
 // elemKey returns the identity of a GPUSample (ID when the backend
-// provides one, else Index) or NVMESample (Name), used to pair
+// provides one, else Index) or DiskSample (Name), used to pair
 // devices across samples. The ID preference is what keeps statistics
 // honest across DRM renumbering: two different physical cards never
 // share an ID, while the index can silently move to another card
