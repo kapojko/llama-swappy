@@ -202,10 +202,11 @@ used/total MiB, power W, fan (rpm on AMD, % on AMD and NVIDIA),
 fanRpmDelta (|Δrpm| against the previous sample — the fan-sweep
 witness; averaged over the minute and maximized over the
 day/week like any field), core/memory clock current/max MHz (the pair
-is the throttle witness); CPU — utilization %, temperature; RAM —
+is the throttle witness); CPU — model name, utilization %, temperature; RAM —
 used/total and swap used/total MiB; per disk — `kind` (nvme/sata/
-unknown), temperature, `rotational` (HDD vs SSD, where the platform
-knows) and read/write B/s.
+unknown), product `model`, temperature, `rotational` (HDD vs SSD,
+where the platform knows) and read/write B/s. The CPU and disk names
+are stable device properties (the CPU model is read once and cached).
 
 `fanDay`/`fanWeek` are the read-time fan statistics per GPU over the
 same windows (never written to the log): `switches` counts the

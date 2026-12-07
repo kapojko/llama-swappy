@@ -30,6 +30,11 @@ type linuxSys struct {
 		total, idle uint64
 		has         bool
 	}
+
+	// The processor model never changes while the process runs, so it
+	// is read once and cached.
+	cpuName     string
+	cpuNameDone bool
 }
 
 func newSystemSource(log *slog.Logger) sysSource {
@@ -86,10 +91,37 @@ func (s *linuxSys) cpu(path string) *CPUSample {
 	if dTotal == 0 {
 		return nil
 	}
+	if !s.cpuNameDone {
+		s.cpuName = linuxCPUName()
+		s.cpuNameDone = true
+	}
 	return &CPUSample{
+		Name:    s.cpuName,
 		UtilPct: f64ptr(100 * float64(dTotal-dIdle) / float64(dTotal)),
 		TempC:   cpuTempC("/sys/class/hwmon"),
 	}
+}
+
+// linuxCPUName reads the processor model from /proc/cpuinfo (the
+// "model name" field, identical across cores). It is called once and
+// cached by the caller; an empty string on any failure simply omits
+// the field.
+func linuxCPUName() string {
+	f, err := os.Open("/proc/cpuinfo")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "model name") {
+			if i := strings.Index(line, ":"); i >= 0 {
+				return strings.TrimSpace(line[i+1:])
+			}
+		}
+	}
+	return ""
 }
 
 // cpuTempC returns the hottest CPU package temperature from the
@@ -212,6 +244,10 @@ func (n *linuxDisks) sample() []DiskSample {
 	out := make([]DiskSample, 0, len(disks))
 	for _, disk := range disks {
 		s := DiskSample{Name: disk}
+		// The product model lives at <block>/<disk>/device/model for both
+		// NVMe namespaces and SATA/ATA disks; "" when the platform does
+		// not expose it (virtual disks), which omits the field.
+		s.Model = readTrim(filepath.Join(n.blockDir, disk, "device", "model"))
 		if nvmeDiskRe.MatchString(disk) {
 			s.Kind = DiskKindNVMe
 			if i := strings.LastIndex(disk, "n"); i > 0 {

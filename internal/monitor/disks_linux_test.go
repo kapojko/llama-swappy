@@ -65,6 +65,11 @@ func TestLinuxDisksSataAndNvme(t *testing.T) {
 	writeTestFile(t, filepath.Join(block, "sda", "queue", "rotational"), "0\n")
 	writeTestFile(t, filepath.Join(block, "sdb", "queue", "rotational"), "1\n")
 
+	// product models (device/model), trailing whitespace to be trimmed.
+	writeTestFile(t, filepath.Join(block, "sda", "device", "model"), "FakeSSD 123 \n")
+	writeTestFile(t, filepath.Join(block, "sdb", "device", "model"), "FakeHDD 456\n")
+	writeTestFile(t, filepath.Join(block, "nvme0n1", "device", "model"), "FakeNVMe 789\n")
+
 	n := &linuxDisks{
 		log:       testLogger(),
 		diskstats: diskstats,
@@ -92,6 +97,9 @@ func TestLinuxDisksSataAndNvme(t *testing.T) {
 	if sda.Rotational == nil || *sda.Rotational != false {
 		t.Errorf("sda rotational = %v, want false", deref(sda.Rotational))
 	}
+	if sda.Model != "FakeSSD 123" {
+		t.Errorf("sda model = %q, want FakeSSD 123 (trimmed)", sda.Model)
+	}
 	if sda.ReadBps != nil {
 		t.Errorf("sda first-sample read = %v, want nil (baseline only)", deref(sda.ReadBps))
 	}
@@ -106,6 +114,9 @@ func TestLinuxDisksSataAndNvme(t *testing.T) {
 	if sdb.Rotational == nil || *sdb.Rotational != true {
 		t.Errorf("sdb rotational = %v, want true", deref(sdb.Rotational))
 	}
+	if sdb.Model != "FakeHDD 456" {
+		t.Errorf("sdb model = %q, want FakeHDD 456", sdb.Model)
+	}
 
 	nvme := byName["nvme0n1"]
 	if nvme.Kind != DiskKindNVMe {
@@ -116,6 +127,9 @@ func TestLinuxDisksSataAndNvme(t *testing.T) {
 	}
 	if nvme.Rotational != nil {
 		t.Errorf("nvme0n1 rotational = %v, want nil (only SATA carries it)", deref(nvme.Rotational))
+	}
+	if nvme.Model != "FakeNVMe 789" {
+		t.Errorf("nvme0n1 model = %q, want FakeNVMe 789", nvme.Model)
 	}
 
 	// Second sample: bump the sector counters and check the deltas.

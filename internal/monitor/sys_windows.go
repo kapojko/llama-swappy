@@ -3,10 +3,13 @@
 package monitor
 
 import (
+	"bytes"
+	"encoding/binary"
 	"log/slog"
 	"sort"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -46,6 +49,19 @@ var (
 	procQueryDosDev = modKernel32.NewProc("QueryDosDeviceW")
 )
 
+var (
+	modAdvapi32          = syscall.NewLazyDLL("advapi32.dll")
+	procRegOpenKeyExW    = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValueExW = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey      = modAdvapi32.NewProc("RegCloseKey")
+)
+
+// Registry handles and access masks for the CPU model lookup.
+const (
+	hKeyLocalMachine = 0x80000002 // HKEY_LOCAL_MACHINE
+	regKeyRead       = 0x20019    // KEY_READ
+)
+
 // memoryStatusEx mirrors MEMORYSTATUSEX.
 type memoryStatusEx struct {
 	Length                                           uint32
@@ -63,6 +79,11 @@ type windowsSys struct {
 
 	prevIdle, prevKernel, prevUser uint64
 	hasCPU                         bool
+
+	// The processor model never changes while the process runs, so it
+	// is read from the registry once and cached.
+	cpuName     string
+	cpuNameDone bool
 }
 
 func newSystemSource(log *slog.Logger) sysSource {
@@ -105,7 +126,61 @@ func (s *windowsSys) cpu() *CPUSample {
 	if dTotal == 0 {
 		return nil
 	}
-	return &CPUSample{UtilPct: f64ptr(100 * float64(dBusy) / float64(dTotal))}
+	if !s.cpuNameDone {
+		s.cpuName = windowsCPUName()
+		s.cpuNameDone = true
+	}
+	return &CPUSample{
+		Name:    s.cpuName,
+		UtilPct: f64ptr(100 * float64(dBusy) / float64(dTotal)),
+	}
+}
+
+// windowsCPUName reads the processor model string from the registry
+// (HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0\ProcessorNameString).
+// It is called once and cached by the caller; an empty string on any
+// failure simply omits the field.
+func windowsCPUName() string {
+	sub, err := syscall.UTF16PtrFromString(`HARDWARE\DESCRIPTION\System\CentralProcessor\0`)
+	if err != nil {
+		return ""
+	}
+	var h syscall.Handle
+	r, _, _ := procRegOpenKeyExW.Call(
+		uintptr(hKeyLocalMachine),
+		uintptr(unsafe.Pointer(sub)),
+		0,
+		uintptr(regKeyRead),
+		uintptr(unsafe.Pointer(&h)),
+	)
+	if r != 0 {
+		return ""
+	}
+	defer procRegCloseKey.Call(uintptr(h))
+
+	value, err := syscall.UTF16PtrFromString("ProcessorNameString")
+	if err != nil {
+		return ""
+	}
+	var buf [256]uint16 // REG_SZ; processor names fit comfortably
+	var size uint32 = uint32(unsafe.Sizeof(buf))
+	var vtype uint32
+	r, _, _ = procRegQueryValueExW.Call(
+		uintptr(h),
+		uintptr(unsafe.Pointer(value)),
+		0,
+		uintptr(unsafe.Pointer(&vtype)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if r != 0 {
+		return ""
+	}
+	n := 0
+	for n < len(buf) && buf[n] != 0 {
+		n++
+	}
+	return strings.TrimRight(syscall.UTF16ToString(buf[:n]), " ")
 }
 
 // ram reports physical memory and the page file (swap). The page
@@ -287,6 +362,39 @@ func (n *windowsDisks) queryKind(h syscall.Handle, s *DiskSample) {
 	case busTypeSata, busTypeAta:
 		s.Kind = DiskKindSATA
 	}
+	s.Model = descriptorString(buf, int(d.ProductIdOffset))
+}
+
+// descriptorString reads a NUL-terminated identity string (product,
+// vendor, revision or serial) out of a STORAGE_DEVICE_DESCRIPTOR's
+// string region. The struct documents these as UTF-16, but the storage
+// stack has also been observed to return plain ASCII, so both are
+// handled: a region whose second byte is NUL is UTF-16LE, anything
+// else is ASCII. An offset of 0 (or out of range) means "not present"
+// and yields "".
+func descriptorString(buf []byte, off int) string {
+	if off <= 0 || off >= len(buf) {
+		return ""
+	}
+	rest := buf[off:]
+	if len(rest) >= 2 && rest[1] == 0 && rest[0] != 0 {
+		var out []uint16
+		for i := 0; i+1 < len(rest); i += 2 {
+			u := binary.LittleEndian.Uint16(rest[i : i+2])
+			if u == 0 {
+				break
+			}
+			out = append(out, u)
+		}
+		if len(out) > 0 {
+			return strings.TrimRight(string(utf16.Decode(out)), " \x00")
+		}
+	}
+	end := bytes.IndexByte(rest, 0)
+	if end < 0 {
+		end = len(rest)
+	}
+	return strings.TrimRight(string(rest[:end]), " \x00")
 }
 
 // queryTemp fills the temperature from the device temperature property.

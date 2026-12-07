@@ -338,7 +338,8 @@ construction — `newGPUSources`/`newSystemSource`/`newDiskSource`):
   strata: when it fails, every GPU field of that card is omitted (a
   dead SMU costs one blocked read, not eight). Only vendor `0x1002`
   cards are watched.
-- `sys_linux.go` — CPU utilization from `/proc/stat` deltas, package
+- `sys_linux.go` — CPU utilization from `/proc/stat` deltas, the CPU
+  model name from `/proc/cpuinfo` (read once, cached), package
   temperature from the coretemp/k10temp hwmon sensors, RAM from
   `/proc/meminfo`. The disk source (`linuxDisks`) reads `/proc/diskstats`
   sector deltas for every NVMe namespace and SATA disk and pairs each
@@ -348,18 +349,24 @@ construction — `newGPUSources`/`newSystemSource`/`newDiskSource`):
   module, so the temperatures need no privileges — without the module
   the SATA disks are still listed with throughput and the rotational
   flag, only the temperature is omitted). SATA disks carry
-  `rotational` (HDD vs SSD).
+  `rotational` (HDD vs SSD), and every disk carries its product
+  `model` from `<sysfs block>/<disk>/device/model` (omitted when the
+  platform does not expose one, e.g. virtual disks).
 - `sys_windows.go` — CPU utilization from `GetSystemTimes` deltas,
   RAM from `GlobalMemoryStatusEx`. The disk source (`windowsDisks`)
   lists the physical drives from the DOS device namespace and reads
   three `FILE_ANY_ACCESS` ioctls on an `access=0` handle — no
   elevation needed: `IOCTL_STORAGE_QUERY_PROPERTY` with
   `StorageDeviceProperty` for the bus type (the NVMe/SATA `kind`) and
-  with `StorageDeviceTemperatureProperty` for the current temperature
-  (the read-only path the Windows Storage settings UI uses; it serves
-  NVMe and SATA alike), and `IOCTL_DISK_PERFORMANCE` for the
-  throughput deltas (the perfmon disk counters). CPU temperature is
-  deliberately not attempted on Windows ("omit where unavailable").
+  the product `model` string (the same descriptor carries it; the
+  reader handles both the documented UTF-16 and the ASCII some stacks
+  return), with `StorageDeviceTemperatureProperty` for the current
+  temperature (the read-only path the Windows Storage settings UI
+  uses; it serves NVMe and SATA alike), and `IOCTL_DISK_PERFORMANCE`
+  for the throughput deltas (the perfmon disk counters). The CPU model
+  name is read once from the registry (`ProcessorNameString`) and
+  cached. CPU temperature is deliberately not attempted on Windows
+  ("omit where unavailable").
 - `gpu_nvml_stub.go` / `gpu_amd_stub.go` — the other platforms' nil
   backends. Linux + NVIDIA is a deliberate future extension point
   (NVML via purego, or the nvidia-smi subprocess).

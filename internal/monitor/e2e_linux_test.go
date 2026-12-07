@@ -28,7 +28,7 @@ func TestE2ELinuxSys(t *testing.T) {
 	if cpu == nil || cpu.UtilPct == nil {
 		t.Fatal("CPU utilization missing after baseline")
 	}
-	t.Logf("CPU util = %.1f%% temp=%v", *cpu.UtilPct, deref(cpu.TempC))
+	t.Logf("CPU %q util = %.1f%% temp=%v", cpu.Name, *cpu.UtilPct, deref(cpu.TempC))
 	if ram == nil || ram.TotalMiB == nil || *ram.TotalMiB == 0 {
 		t.Fatal("RAM sample missing")
 	}
@@ -46,7 +46,7 @@ func TestE2ELinuxDisks(t *testing.T) {
 		t.Skip("no disk devices visible (WSL hides the host disks; run on bare metal)")
 	}
 	for _, s := range devices {
-		t.Logf("disk %s (%s): temp=%vC rotational=%v read=%v B/s write=%v B/s", s.Name, s.Kind,
+		t.Logf("disk %s (%s) model=%q: temp=%vC rotational=%v read=%v B/s write=%v B/s", s.Name, s.Kind, s.Model,
 			deref(s.TempC), deref(s.Rotational), deref(s.ReadBps), deref(s.WriteBps))
 	}
 }

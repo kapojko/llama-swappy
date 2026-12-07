@@ -60,10 +60,13 @@ type GPUSample struct {
 	MemClkMaxMHz  *uint32  `json:"memClkMaxMHz,omitempty"`
 }
 
-// CPUSample is the CPU state. UtilPct is the overall utilization
-// across all cores (not load average, so it is portable). TempC is
-// the hottest package sensor where the platform exposes one.
+// CPUSample is the CPU state. Name is the processor model string
+// (read once and cached — it never changes while the process runs).
+// UtilPct is the overall utilization across all cores (not load
+// average, so it is portable). TempC is the hottest package sensor
+// where the platform exposes one.
 type CPUSample struct {
+	Name    string   `json:"name,omitempty"`
 	UtilPct *float64 `json:"utilPct,omitempty"`
 	TempC   *float64 `json:"tempC,omitempty"`
 }
@@ -92,16 +95,18 @@ const (
 	DiskKindUnknown = "unknown"
 )
 
-// DiskSample is one disk device: its interface family, its temperature
-// where the platform exposes it without privileges, whether it is a
-// rotating disk (HDD) where the platform knows, and the read/write
-// throughput since the previous sample. Fields the platform does not
-// provide are nil and omitted; the device itself is always listed once
-// it is detected, so a machine with an unreadable sensor still shows
-// the disk.
+// DiskSample is one disk device: its interface family, its product
+// model where the platform exposes it, its temperature where the
+// platform exposes it without privileges, whether it is a rotating
+// disk (HDD) where the platform knows, and the read/write throughput
+// since the previous sample. Fields the platform does not provide are
+// nil/empty and omitted; the device itself is always listed once it is
+// detected, so a machine with an unreadable sensor still shows the
+// disk.
 type DiskSample struct {
 	Name       string   `json:"name"`
 	Kind       string   `json:"kind"`
+	Model      string   `json:"model,omitempty"`
 	TempC      *float64 `json:"tempC,omitempty"`
 	Rotational *bool    `json:"rotational,omitempty"`
 	ReadBps    *float64 `json:"readBps,omitempty"`
