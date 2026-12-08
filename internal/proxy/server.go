@@ -34,6 +34,14 @@ const ModelsPath = "/v1/models"
 // model on demand (POST only), without stopping the proxy itself.
 const UnloadPath = "/llama-swappy/unload"
 
+// ResetPath is the control endpoint that returns the idle poweroff
+// counter to the state it has just after an application start
+// (POST only): countdown cancelled, counter disarmed, note and error
+// cleared (a failed poweroff command recovers). The counter arms again
+// on the next model load. With the poweroff feature disabled it
+// answers 200 with {"enabled":false}, like /monitor does.
+const ResetPath = "/llama-swappy/reset"
+
 // MonitorPath is the hardware monitoring endpoint (GET only). It is
 // always registered, even when monitoring is disabled in the config:
 // it then answers 200 with {"enabled":false,"reason":...} so a
@@ -135,6 +143,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.serveUnload(w)
+		return
+	case ResetPath:
+		if r.Method != http.MethodPost {
+			s.writeError(w, http.StatusMethodNotAllowed, "use POST")
+			return
+		}
+		s.serveReset(w)
 		return
 	case MonitorPath:
 		if r.Method != http.MethodGet {
@@ -346,6 +361,40 @@ func (s *Server) serveUnload(w http.ResponseWriter) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// resetResponse is the payload of POST ResetPath. When the poweroff
+// feature is disabled only enabled:false is present (the same shape
+// /monitor uses, so a consumer can tell "disabled" from "old server
+// without the endpoint"). Otherwise previous is the state before the
+// reset and status the state after it ("waiting" after a real reset,
+// or the untouched "initiated" when the machine is already going
+// down).
+type resetResponse struct {
+	Enabled  bool   `json:"enabled"`
+	Previous string `json:"previous,omitempty"`
+	Status   string `json:"status,omitempty"`
+}
+
+// serveReset answers POST ResetPath by resetting the idle poweroff
+// counter to the state it has just after an application start: waiting
+// and unarmed, the countdown restarted from scratch after the next
+// model load+unload. A failed poweroff command recovers too.
+func (s *Server) serveReset(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	if s.po == nil {
+		_ = json.NewEncoder(w).Encode(resetResponse{})
+		return
+	}
+	prev := s.po.Reset()
+	status := s.po.Status().State
+	if prev != status {
+		s.log.Info("poweroff reset requested", "previous", prev, "status", status)
+		s.mon.PoweroffReset(prev)
+	} else {
+		s.log.Info("poweroff reset requested: no-op", "status", status)
+	}
+	_ = json.NewEncoder(w).Encode(resetResponse{Enabled: true, Previous: prev, Status: status})
 }
 
 // serveMonitor answers GET MonitorPath with the hardware monitoring

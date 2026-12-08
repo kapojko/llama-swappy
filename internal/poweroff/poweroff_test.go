@@ -274,6 +274,94 @@ func TestCloseStopsCountdown(t *testing.T) {
 	}
 }
 
+// Reset returns the counter to the just-started state from any state
+// except initiated: counting stops, the counter disarms and a failed
+// command recovers; the next load+unload cycle counts again from the
+// beginning.
+func TestResetReturnsToStartupState(t *testing.T) {
+	const idle = time.Minute
+	p := newTestPoweroff(idle, fakeChecker{safe: true}, nil)
+	defer p.Close()
+	p.OnLoaded()
+	p.OnUnloaded()
+	if st := p.Status(); st.State != StateCounting {
+		t.Fatalf("state = %q, want %q", st.State, StateCounting)
+	}
+	if prev := p.Reset(); prev != StateCounting {
+		t.Errorf("Reset previous = %q, want %q", prev, StateCounting)
+	}
+	st := p.Status()
+	if st.State != StateWaiting {
+		t.Fatalf("state after reset = %q, want %q", st.State, StateWaiting)
+	}
+	if st.SecondsLeft != 0 {
+		t.Errorf("secondsLeft = %d, want 0 (countdown cancelled)", st.SecondsLeft)
+	}
+	// Unarmed: a lone unload must not start counting again.
+	p.OnUnloaded()
+	if st := p.Status(); st.State != StateWaiting {
+		t.Errorf("state after post-reset unload = %q, want %q (counter disarmed)", st.State, StateWaiting)
+	}
+	// A fresh load+unload cycle arms and counts again.
+	p.OnLoaded()
+	p.OnUnloaded()
+	if st := p.Status(); st.State != StateCounting {
+		t.Errorf("state after new load+unload = %q, want %q", st.State, StateCounting)
+	}
+}
+
+// Reset recovers a failed counter: the error is cleared and a new
+// load+unload cycle counts again.
+func TestResetRecoversFailed(t *testing.T) {
+	const idle = 40 * time.Millisecond
+	fe := &fakeExec{err: errors.New("exit status 1: Access denied")}
+	p := newTestPoweroff(idle, fakeChecker{safe: true}, fe.run)
+	defer p.Close()
+	p.OnLoaded()
+	p.OnUnloaded()
+	waitFor(t, time.Second, func() bool { return p.Status().State == StateFailed })
+	if prev := p.Reset(); prev != StateFailed {
+		t.Errorf("Reset previous = %q, want %q", prev, StateFailed)
+	}
+	st := p.Status()
+	if st.State != StateWaiting || st.Error != "" {
+		t.Fatalf("state after reset = %+v, want waiting with no error", st)
+	}
+	// The counter works again: a new load+unload cycle starts a
+	// countdown (and the failing command runs once more).
+	p.OnLoaded()
+	p.OnUnloaded()
+	waitFor(t, time.Second, func() bool { return p.Status().State == StateFailed })
+	if fe.count() != 2 {
+		t.Errorf("command ran %d times, want 2 (failed counter recovered)", fe.count())
+	}
+}
+
+// Reset is a no-op once the poweroff has been initiated.
+func TestResetNoOpWhenInitiated(t *testing.T) {
+	const idle = 40 * time.Millisecond
+	fe := &fakeExec{}
+	p := newTestPoweroff(idle, fakeChecker{safe: true}, fe.run)
+	defer p.Close()
+	p.OnLoaded()
+	p.OnUnloaded()
+	waitFor(t, time.Second, func() bool { return p.Status().State == StateInitiated })
+	if prev := p.Reset(); prev != StateInitiated {
+		t.Errorf("Reset previous = %q, want %q", prev, StateInitiated)
+	}
+	if st := p.Status(); st.State != StateInitiated {
+		t.Errorf("state after reset = %q, want %q (no-op)", st.State, StateInitiated)
+	}
+}
+
+// Reset on a nil receiver is a no-op that reports the disabled state.
+func TestResetNilReceiver(t *testing.T) {
+	var p *Poweroff
+	if prev := p.Reset(); prev != "disabled" {
+		t.Errorf("Reset previous = %q, want %q", prev, "disabled")
+	}
+}
+
 // runCommand: quoting, success and failure on both platforms.
 func TestRunCommand(t *testing.T) {
 	ok, fail := `sh -c "exit 0"`, `sh -c "exit 3"`

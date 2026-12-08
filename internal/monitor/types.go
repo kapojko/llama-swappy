@@ -146,10 +146,13 @@ type FanStats struct {
 const AppStartedType RecordType = "app_started"
 
 // PoweroffInitiatedType and PoweroffFailedType mark the records
-// written when the idle poweroff command is executed or fails.
+// written when the idle poweroff command is executed or fails;
+// PoweroffResetType the record written when the counter is reset to
+// the just-started state (POST /llama-swappy/reset).
 const (
 	PoweroffInitiatedType RecordType = "poweroff_initiated"
 	PoweroffFailedType    RecordType = "poweroff_failed"
+	PoweroffResetType     RecordType = "poweroff_reset"
 )
 
 // ModelEvent is an application-side record in the JSONL log: a model
@@ -177,4 +180,13 @@ type PoweroffAction struct {
 	TS      time.Time  `json:"ts"`
 	Command string     `json:"command"`
 	Error   string     `json:"error,omitempty"`
+}
+
+// PoweroffReset is the record written when POST /llama-swappy/reset
+// returns the idle poweroff counter to the just-started state
+// (countdown cancelled, disarmed, note and error cleared).
+type PoweroffReset struct {
+	Type     RecordType `json:"type"`
+	TS       time.Time  `json:"ts"`
+	Previous string     `json:"previous"` // state before the reset
 }

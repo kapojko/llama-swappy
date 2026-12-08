@@ -3,4 +3,4 @@
 package version
 
 // Version is the application version.
-const Version = "1.18"
+const Version = "1.19"

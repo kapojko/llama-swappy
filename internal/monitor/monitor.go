@@ -257,6 +257,20 @@ func (m *Monitor) PoweroffAction(initiated bool, command, failure string) {
 	}
 }
 
+// PoweroffReset writes a poweroff reset record into the JSONL log:
+// the idle poweroff counter was reset to the just-started state via
+// POST /llama-swappy/reset (previous is the state before the reset).
+// No-op when the monitor is disabled or no logDir is configured.
+func (m *Monitor) PoweroffReset(previous string) {
+	if m == nil || m.writer == nil {
+		return
+	}
+	rec := PoweroffReset{Type: PoweroffResetType, TS: time.Now().UTC(), Previous: previous}
+	if err := m.writer.write(rec); err != nil {
+		m.log.Warn("monitor: poweroff reset not logged", "err", err)
+	}
+}
+
 // Status is the payload of the /llama-swappy/monitor endpoint. Now is
 // the newest sample; AvgMinute averages the in-memory ring; MaxDay
 // and MaxWeek come from the log files (omitted when logging is not

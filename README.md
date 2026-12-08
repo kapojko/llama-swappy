@@ -47,7 +47,7 @@ GET /llama-swappy/info
 
 ```json
 {
-  "version": "1.17",
+  "version": "1.19",
   "current": {
     "key": "qwen4-35b-a3b",
     "name": "Qwen4-35B-A3B",
@@ -132,6 +132,22 @@ GET /llama-swappy/info
 
   `unloaded` is `null` when no model was loaded. Handy to free VRAM on
   demand, e.g. `curl -X POST http://127.0.0.1:12380/llama-swappy/unload`.
+- `POST /llama-swappy/reset` resets the idle poweroff counter to the
+  state it has just after a startup: any countdown is cancelled, the
+  counter is disarmed (it arms again on the next model load and counts
+  after the next load+unload cycle) and a note or an error from a
+  blocked/failed poweroff is cleared — a `failed` counter recovers.
+  The response reports the state before and after the reset:
+
+  ```json
+  {"enabled": true, "previous": "counting", "status": "waiting"}
+  ```
+
+  When the poweroff feature is disabled it answers `{"enabled": false}`
+  (the same pattern `/llama-swappy/monitor` uses, so consumers can tell
+  "disabled" from "old server without the endpoint"). A reset in the
+  `initiated` state is a no-op (the machine is already going down).
+  e.g. `curl -X POST http://127.0.0.1:12380/llama-swappy/reset`.
 
 ## Hardware monitoring (optional)
 
@@ -223,9 +239,10 @@ A probe failure never stops the sampler — the affected field is
 omitted for that sample, and a permanently unavailable value is
 logged once, not once per sample. Besides samples and
 `model_loaded`/`model_unloaded`, the JSONL log holds one `app_started`
-record (with the version) and one `poweroff_initiated` /
-`poweroff_failed` record per executed/failed poweroff command, when
-the idle poweroff is enabled.
+record (with the version), one `poweroff_initiated` /
+`poweroff_failed` record per executed/failed poweroff command, and one
+`poweroff_reset` record per `POST /llama-swappy/reset`, when the idle
+poweroff is enabled.
 
 ## Idle poweroff (optional)
 
@@ -248,6 +265,11 @@ Behavior:
   subsequent unload**: an app that served no model yet never counts
 toward a poweroff. Every later unload (idle TTL, swap-out, manual,
   crash) restarts the full countdown; any new model load cancels it.
+- `POST /llama-swappy/reset` (see "Self-description endpoints") returns
+  the counter to the just-started state at any time: countdown
+  cancelled, disarmed (it arms again on the next model load), note and
+  error cleared — including recovering a `failed` counter. Only the
+  `initiated` state is left untouched.
 - When the countdown expires, the safety check runs **once**: on Linux
   the system is not safe to power off while any `sshd` (ssh session),
   `screen` or `tmux` process exists. An unsafe system restarts the

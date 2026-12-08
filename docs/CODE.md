@@ -74,6 +74,12 @@ the manager's existing `Options.OnEvent` lifecycle callback, which
   Both outcomes are logged to stderr and, through the counter's
   `onAction` callback, written to the monitor JSONL log
   (`poweroff_initiated` / `poweroff_failed`).
+- **Reset.** `POST /llama-swappy/reset` calls `Poweroff.Reset()`, which
+  returns the counter to the just-started state from any state except
+  `initiated` (no-op there): countdown cancelled, disarmed, note and
+  error cleared — a `failed` counter recovers. The proxy logs it to
+  stderr and writes a `poweroff_reset` record (with the previous state)
+  into the monitor JSONL log when the reset actually happened.
 - **States.** `waiting` (enabled, not armed yet), `counting`,
   `initiated`, `failed`; `Status()` reports them plus `secondsLeft`
   (counting) and the note/error, for the `/llama-swappy/info` payload.
@@ -187,8 +193,8 @@ machine/WSL VM goes down (on WSL2 the Windows host is unaffected).
 
 ## Self-description and control endpoints
 
-Besides proxying, the server answers two GET endpoints and one POST
-endpoint itself (never proxied to a model; any other method gets 405):
+Besides proxying, the server answers its own GET and control POST
+endpoints itself (never proxied to a model; any wrong method gets 405):
 
 - `GET /llama-swappy/info` — JSON with the app `version`, the currently
   loaded model (`key`, `name`, `secondsToUnload` — remaining idle time
@@ -217,6 +223,12 @@ endpoint itself (never proxied to a model; any other method gets 405):
   running and the next request restarts the model). Answers with the
   key of the stopped model as `unloaded`, or `null` when nothing was
   loaded.
+- `POST /llama-swappy/reset` — resets the idle poweroff counter to the
+  just-started state (see Idle poweroff above): countdown cancelled,
+  disarmed, note and error cleared. Answers `enabled`, `previous` (the
+  state before the reset) and `status` (after it); with the poweroff
+  feature disabled it answers `{"enabled":false}` only — the same
+  pattern `/llama-swappy/monitor` uses.
 - `GET /llama-swappy/monitor` — the hardware monitoring status (see
   below). Always registered: with monitoring disabled it answers
   `200` with `{"enabled":false,"reason":"monitoring is disabled in
@@ -380,11 +392,12 @@ new `Options.OnEvent` callback (fired on load, unload, swap and crash
 exit) writes `model_loaded`/`model_unloaded` records into the same
 stream and keeps the samples' `model` field current (model key or
 `"idle"`). The monitor also writes one `app_started` record (with the
-version, written at startup via `Monitor.AppStarted`) and one
+version, written at startup via `Monitor.AppStarted`), one
 `poweroff_initiated` / `poweroff_failed` record per executed/failed
 poweroff command (via `Monitor.PoweroffAction`, wired from the
-poweroff counter's action callback); all of these are no-ops when no
-logDir is configured. At every midnight roll, files older than
+poweroff counter's action callback) and one `poweroff_reset` record
+per `POST /llama-swappy/reset` (via `Monitor.PoweroffReset`); all of
+these are no-ops when no logDir is configured. At every midnight roll, files older than
 `retentionDays` (default 7) are deleted.
 
 **Aggregation** (`stats.go`): `combine` reduces samples into one
@@ -518,5 +531,5 @@ section is always valid).
 - `internal/poweroff` — optional idle poweroff: event-driven countdown,
   platform safety check (`/proc` scan on Linux), poweroff command
   execution, status for `/llama-swappy/info`
-- `internal/proxy` — OpenAI listener + reverse proxy + info/unload/monitor endpoints
+- `internal/proxy` — OpenAI listener + reverse proxy + info/unload/reset/monitor endpoints
 - `internal/version` — application version constant

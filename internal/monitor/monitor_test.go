@@ -231,6 +231,7 @@ func TestMonitorNilReceiver(t *testing.T) {
 	m.ModelEvent(model.EventLoaded, "x") // must not panic
 	m.AppStarted("1.10")
 	m.PoweroffAction(true, "cmd", "")
+	m.PoweroffReset("counting")
 }
 
 func TestMonitorAppStartedAndPoweroffAction(t *testing.T) {
@@ -238,6 +239,7 @@ func TestMonitorAppStartedAndPoweroffAction(t *testing.T) {
 	m.AppStarted("1.10")
 	m.PoweroffAction(true, "/usr/bin/systemctl poweroff", "")
 	m.PoweroffAction(false, "/usr/bin/systemctl poweroff", "exit status 1: Access denied")
+	m.PoweroffReset("failed")
 
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
@@ -245,8 +247,8 @@ func TestMonitorAppStartedAndPoweroffAction(t *testing.T) {
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, entries[0].Name()))
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("log has %d lines, want 3", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("log has %d lines, want 4", len(lines))
 	}
 	var started AppStarted
 	if err := json.Unmarshal([]byte(lines[0]), &started); err != nil {
@@ -268,6 +270,13 @@ func TestMonitorAppStartedAndPoweroffAction(t *testing.T) {
 	}
 	if failed.Type != PoweroffFailedType || failed.Error != "exit status 1: Access denied" {
 		t.Errorf("record = %+v, want poweroff_failed with the error", failed)
+	}
+	var reset PoweroffReset
+	if err := json.Unmarshal([]byte(lines[3]), &reset); err != nil {
+		t.Fatal(err)
+	}
+	if reset.Type != PoweroffResetType || reset.Previous != "failed" {
+		t.Errorf("record = %+v, want poweroff_reset from failed", reset)
 	}
 }
 

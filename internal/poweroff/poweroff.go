@@ -191,6 +191,31 @@ func (p *Poweroff) OnUnloaded() {
 	p.log.Info("poweroff: idle countdown started", "idle", p.idle)
 }
 
+// Reset returns the counter to the state it has just after an
+// application start: it cancels any in-flight countdown, disarms the
+// counter and clears the note and the error (recovering a failed
+// poweroff command). The counter is waiting again and arms on the next
+// model load; the next load+unload cycle starts a fresh countdown.
+// It is a no-op once the poweroff has been initiated (the machine is
+// going down). The return value is the state before the reset.
+func (p *Poweroff) Reset() string {
+	if p == nil {
+		return stateDisabled
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	prev := p.state
+	if prev == StateInitiated {
+		return prev
+	}
+	p.armed = false
+	p.cancelCountdownLocked()
+	p.state = StateWaiting
+	p.note = ""
+	p.errMsg = ""
+	return prev
+}
+
 // Status reports the current poweroff state. A nil receiver reports a
 // disabled counter.
 func (p *Poweroff) Status() Status {

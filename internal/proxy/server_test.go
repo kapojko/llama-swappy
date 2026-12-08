@@ -546,6 +546,87 @@ func TestInfoEndpointPoweroff(t *testing.T) {
 	}
 }
 
+// TestResetEndpoint verifies POST /llama-swappy/reset: with the
+// feature disabled it answers {"enabled":false} (like /monitor), with
+// it enabled it returns the counter to the just-started state (waiting,
+// unarmed) and reports the state before and after.
+func TestResetEndpoint(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+
+	// Disabled: 200 with {"enabled":false}.
+	srvOff, _, _ := newTestServer(t, be, time.Minute, nil)
+	tsOff := httptest.NewServer(srvOff)
+	defer tsOff.Close()
+	code, body := postJSON(t, tsOff.URL+ResetPath)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if body["enabled"] != false || body["previous"] != nil || body["status"] != nil {
+		t.Errorf("body = %v, want {enabled:false} only", body)
+	}
+
+	// Enabled: load + unload -> counting; reset -> waiting and
+	// disarmed (a later unload alone must not count again).
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	po, err := poweroff.New(&config.PoweroffConfig{Enabled: true, IdleSeconds: 3600, Command: "true"}, log)
+	if err != nil {
+		t.Fatalf("poweroff.New: %v", err)
+	}
+	defer po.Close()
+	srv, mgr, _ := newTestServerFull(t, be, time.Minute, nil, po)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	if _, err := mgr.EnsureModel("m1"); err != nil {
+		t.Fatalf("EnsureModel: %v", err)
+	}
+	po.OnLoaded()
+	mgr.StopAll()
+	po.OnUnloaded()
+
+	code, body = postJSON(t, ts.URL+ResetPath)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if body["enabled"] != true || body["previous"] != poweroff.StateCounting || body["status"] != poweroff.StateWaiting {
+		t.Fatalf("body = %v, want {enabled:true previous:counting status:waiting}", body)
+	}
+
+	// /info agrees: waiting again.
+	_, body = getJSON(t, ts.URL+InfoPath)
+	pof, _ := body["poweroff"].(map[string]any)
+	if pof == nil || pof["status"] != poweroff.StateWaiting {
+		t.Fatalf("poweroff = %v, want %s after reset", pof, poweroff.StateWaiting)
+	}
+
+	// Disarmed: an unload without a load does not restart counting.
+	po.OnUnloaded()
+	if st := po.Status(); st.State != poweroff.StateWaiting {
+		t.Errorf("state after post-reset unload = %q, want %q", st.State, poweroff.StateWaiting)
+	}
+
+	// Non-POST requests are rejected.
+	if code, _ := getJSON(t, ts.URL+ResetPath); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET reset: status = %d, want 405", code)
+	}
+}
+
+// postJSON POSTs an empty JSON body and decodes the JSON response.
+func postJSON(t *testing.T, url string) (int, map[string]any) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		t.Fatalf("POST %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("POST %s: decode: %v", url, err)
+	}
+	return resp.StatusCode, body
+}
+
 func TestUnloadEndpoint(t *testing.T) {
 	be := backend(t)
 	defer be.Close()
