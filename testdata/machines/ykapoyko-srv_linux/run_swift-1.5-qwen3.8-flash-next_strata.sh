@@ -8,7 +8,7 @@
 : --vision
 
 cd "$HOME/Strata/terminal"
-export STRATA_ALLOWED_HOSTS=s1.mauws.top
+export STRATA_ALLOWED_HOSTS=ls.mauws.top
 export STRATA_ROUTE_TAIL_SKIP=0
 
 # Port: first positional argument (like the -Port parameter of the Windows
