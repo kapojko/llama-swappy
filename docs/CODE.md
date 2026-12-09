@@ -386,8 +386,22 @@ construction — `newGPUSources`/`newSystemSource`/`newDiskSource`):
 **Logging** (`writer.go`): when `logDir` is configured, each sample is
 one JSONL line in `monitor-YYYY-MM-DD.jsonl` (one file per calendar
 day, so the daily/weekly windows map onto the newest file and the last
-seven files), `Sync`ed after every line (the log is written on the
-assumption it will be read after a hard reset). The model manager's
+seven files). The log is written on the assumption it will be read
+after a hard reset, but the fsync is **scheduled, not per-line** (the
+content is never gated — every sample becomes one line the moment it
+is collected): the sync happens immediately when the *force predicate*
+holds — the death signature (a GPU field that was present is now
+absent, a GPU disappeared, or the GPU index/id set changed, compared
+against the previous line), a large drift against the last **synced**
+sample (utilization ≥ 10 pts, power ≥ 25 W, any temperature ≥ 3 °C,
+VRAM ≥ 512 MiB, a fan crossing zero), a previous write/sync failure,
+or a midnight roll — and otherwise at least once per 30 s
+(`maxSyncInterval`, the journald-`SyncIntervalSec` trade: a "boring"
+tail can be up to 30 s old, and by construction never the decisive
+datum). What this removes is the ext4 journal commit per record
+(~3.5× less disk write traffic), not any byte of content. The
+application-side event records (below) keep the unconditional
+write+`Sync` path, and `close()` flushes a pending tail. The model manager's
 new `Options.OnEvent` callback (fired on load, unload, swap and crash
 exit) writes `model_loaded`/`model_unloaded` records into the same
 stream and keeps the samples' `model` field current (model key or
@@ -524,10 +538,11 @@ section is always valid).
   monitor and the poweroff counter; `SplitCommandLine` is also used by
   the poweroff command runner)
 - `internal/monitor` — optional hardware heartbeat: platform backends
-  (NVML/sysfs), JSONL writer with daily rotation and retention,
-  sample aggregation, fan statistics (`fan.go`: per-sample fan delta,
-  switch count, spinning time), endpoint status, application-side
-  records (model events, app start, poweroff actions)
+  (NVML/sysfs), JSONL writer with daily rotation, retention and
+  scheduled (priority) fsync — content never gated, see Logging
+  above, sample aggregation, fan statistics (`fan.go`: per-sample fan
+  delta, switch count, spinning time), endpoint status, application-
+  side records (model events, app start, poweroff actions)
 - `internal/poweroff` — optional idle poweroff: event-driven countdown,
   platform safety check (`/proc` scan on Linux), poweroff command
   execution, status for `/llama-swappy/info`

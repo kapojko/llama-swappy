@@ -143,8 +143,12 @@ func (m *Monitor) sampleOnce() {
 	// The JSONL line is written first, carrying only sampled values:
 	// the derived FanRpmDelta is a property of the ring, never of the
 	// log (the schema on disk stays what the sampler collected).
+	// writeSample keeps the content identical to the old unconditional
+	// path; only the fsync is scheduled (immediately on the force
+	// predicate — death signature, drift, prior failure, roll — or at
+	// least once per maxSyncInterval at rest).
 	if m.writer != nil {
-		if err := m.writer.write(s); err != nil {
+		if err := m.writer.writeSample(s); err != nil {
 			m.writeFails++
 			if m.writeFails == 1 || m.writeFails%100 == 0 {
 				m.log.Error("monitor: log write failed", "err", err, "consecutiveFailures", m.writeFails)

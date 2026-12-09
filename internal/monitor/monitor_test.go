@@ -280,6 +280,104 @@ func TestMonitorAppStartedAndPoweroffAction(t *testing.T) {
 	}
 }
 
+// TestMonitorSampleForceOnDeathSignature drives the heartbeat through
+// the 2026-12-01 freeze shape — a GPU field that was present turns
+// nil — and asserts the line is synced on that very tick (the
+// writer's syncs counter) and present on disk. The boring tick in
+// between must NOT sync: the schedule, not the content, is what
+// changed.
+func TestMonitorSampleForceOnDeathSignature(t *testing.T) {
+	m, dir := newTestMonitor(t, time.Hour) // no periodic sampling needed
+	g := m.gpus[0].(*fakeGPU)
+
+	temp := 42.0
+	g.out = []GPUSample{{Index: 0, Name: "fake", TempC: &temp}}
+	m.sampleOnce()
+	if m.writer.syncs != 1 {
+		t.Fatalf("syncs = %d after the first sample, want 1", m.writer.syncs)
+	}
+
+	// Boring tick: 42 -> 43 degC is below the 3 degC drift threshold
+	// and inside the sync window — written, not synced.
+	temp = 43.0
+	m.sampleOnce()
+	if m.writer.syncs != 1 {
+		t.Errorf("syncs = %d after a boring tick, want 1", m.writer.syncs)
+	}
+
+	// Death signature: the field goes nil — durable within one tick.
+	g.out = []GPUSample{{Index: 0, Name: "fake"}}
+	m.sampleOnce()
+	if m.writer.syncs != 2 {
+		t.Errorf("syncs = %d after the death signature, want 2", m.writer.syncs)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "monitor-"+time.Now().Format("2006-01-02")+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("log has %d lines, want 3", len(lines))
+	}
+	var s Sample
+	if err := json.Unmarshal([]byte(lines[2]), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.GPUs) != 1 || s.GPUs[0].TempC != nil {
+		t.Errorf("last line = %+v, want the GPU present with its field omitted", s)
+	}
+}
+
+// TestMonitorSampleForceOnLoadRamp: a load start (util 3 -> 60) is a
+// big change against the last synced sample and must be durable
+// immediately, not after the 30 s window.
+func TestMonitorSampleForceOnLoadRamp(t *testing.T) {
+	m, _ := newTestMonitor(t, time.Hour) // no periodic sampling needed
+	g := m.gpus[0].(*fakeGPU)
+
+	u3 := 3.0
+	g.out = []GPUSample{{Index: 0, Name: "fake", UtilPct: &u3}}
+	m.sampleOnce()
+	if m.writer.syncs != 1 {
+		t.Fatalf("syncs = %d after the first sample, want 1", m.writer.syncs)
+	}
+
+	u60 := 60.0
+	g.out = []GPUSample{{Index: 0, Name: "fake", UtilPct: &u60}}
+	m.sampleOnce()
+	if m.writer.syncs != 2 {
+		t.Errorf("syncs = %d after the load ramp, want 2 (forced)", m.writer.syncs)
+	}
+}
+
+// TestMonitorSampleContentUnchanged is the monitor-level half of the
+// content guarantee: N heartbeats produce exactly N lines, in order,
+// and the writer's sync schedule never drops or reorders a record.
+func TestMonitorSampleContentUnchanged(t *testing.T) {
+	m, dir := newTestMonitor(t, time.Hour) // no periodic sampling needed
+	for i := 0; i < 5; i++ {
+		m.sampleOnce()
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "monitor-"+time.Now().Format("2006-01-02")+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("log has %d lines, want 5", len(lines))
+	}
+	for i, line := range lines {
+		var s Sample
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			t.Fatalf("line %d is not JSON: %v", i, err)
+		}
+		if s.Type != SampleType || s.Model != "idle" || len(s.GPUs) != 1 {
+			t.Errorf("line %d = %+v, want a sample record with the fake GPU", i, s)
+		}
+	}
+}
+
 func TestMonitorNewDisabled(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	m, err := New(nil, log)
