@@ -166,6 +166,12 @@ func run(ctx context.Context, cfgPath, listen string) error {
 		if info.DefaultReasoningEffort != "" {
 			attrs = append(attrs, "defaultReasoningEffort", info.DefaultReasoningEffort)
 		}
+		if len(info.DeclaredReasoningEffortLevels) > 0 {
+			attrs = append(attrs, "reasoningEffortLevels", info.DeclaredReasoningEffortLevels)
+		}
+		if len(info.DeclaredReasoningEffortRejected) > 0 {
+			attrs = append(attrs, "reasoningEffortRejected", info.DeclaredReasoningEffortRejected)
+		}
 		log.Info("model metadata", attrs...)
 	}
 	// Config backup is fully optional and runs once at startup: it

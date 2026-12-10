@@ -786,6 +786,61 @@ func TestInfoEndpointReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestInfoEndpointDeclaredEffortLevels verifies that the level lists
+// a run script declares via the --llama-swappy-reasoning-effort-*
+// pseudo-flags are reported by /llama-swappy/info and take precedence
+// over the probed caps, and are reported on their own when no caps
+// were ever probed (e.g. a Strata engine without /props).
+func TestInfoEndpointDeclaredEffortLevels(t *testing.T) {
+	be := backend(t)
+	defer be.Close()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := caps.New(log, filepath.Join(t.TempDir(), "caps.json"))
+	// m1 has a matching probed entry AND script-declared lists: the
+	// declared lists must win. m2 has only declared lists (no store).
+	if err := store.Set("m1", caps.CmdHash("cmd1"), caps.Caps{
+		Levels:   []string{"none", "low", "high"},
+		Rejected: []string{"max"},
+	}); err != nil {
+		t.Fatalf("caps.Set: %v", err)
+	}
+	infos := map[string]inspect.Info{
+		"m1": {Reasoning: boolPtr(true), DefaultReasoningEffort: "high",
+			DeclaredReasoningEffortLevels:   []string{"low", "high", "xhigh"},
+			DeclaredReasoningEffortRejected: []string{"minimal", "medium", "max"}},
+		"m2": {DeclaredReasoningEffortLevels: []string{"none", "low"}},
+	}
+	srv, _, _ := newTestServerCaps(t, be, time.Minute, infos, nil, nil, store)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	_, body := getJSON(t, ts.URL+InfoPath)
+	models, ok := body["models"].([]any)
+	if !ok || len(models) != 2 {
+		t.Fatalf("models = %v, want 2 entries", body["models"])
+	}
+	m1, m2 := models[0].(map[string]any), models[1].(map[string]any)
+	got, _ := m1["reasoningEffortLevels"].([]any)
+	if len(got) != 3 || got[0] != "low" || got[2] != "xhigh" {
+		t.Errorf("m1.reasoningEffortLevels = %v, want the script-declared list (precedence over the probe)",
+			m1["reasoningEffortLevels"])
+	}
+	got, _ = m1["reasoningEffortRejected"].([]any)
+	if len(got) != 3 || got[0] != "minimal" || got[2] != "max" {
+		t.Errorf("m1.reasoningEffortRejected = %v, want the script-declared rejections",
+			m1["reasoningEffortRejected"])
+	}
+	got, _ = m2["reasoningEffortLevels"].([]any)
+	if len(got) != 2 || got[0] != "none" || got[1] != "low" {
+		t.Errorf("m2.reasoningEffortLevels = %v, want the script-declared list without a probe",
+			m2["reasoningEffortLevels"])
+	}
+	if _, present := m2["reasoningEffortRejected"]; present {
+		t.Errorf("m2.reasoningEffortRejected = %v, want omitted (not declared)",
+			m2["reasoningEffortRejected"])
+	}
+}
+
 // disableModel flips one model of the test config to enabled: false.
 func disableModel(c *config.Config, key string) {
 	m := c.Models[key]

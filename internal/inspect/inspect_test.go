@@ -3,6 +3,7 @@ package inspect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -486,5 +487,110 @@ func TestInspectVisionDirectCommandLine(t *testing.T) {
 	}
 	if info.Vision == nil || !*info.Vision {
 		t.Errorf("Vision = %v, want true (--mmproj on the cmd line)", info.Vision)
+	}
+}
+
+func TestInspectDeclaredReasoningEffortLists(t *testing.T) {
+	// The --llama-swappy-reasoning-effort-{levels,rejected} pseudo-flags
+	// declare the level lists statically (Strata-style hint lines); the
+	// line tokenizer splits unquoted commas into separate tokens, so the
+	// parser must collect them from the following value tokens too.
+	cases := []struct {
+		name         string
+		script       string
+		wantLevels   []string
+		wantRejected []string
+	}{
+		{
+			name:       "comma-separated hint line",
+			script:     ": --llama-swappy-reasoning-effort-levels low,high,xhigh\n",
+			wantLevels: []string{"low", "high", "xhigh"},
+		},
+		{
+			name:       "equals form",
+			script:     ": --llama-swappy-reasoning-effort-levels=minimal,low\n",
+			wantLevels: []string{"minimal", "low"},
+		},
+		{
+			name:       "space-separated tokens",
+			script:     ": --llama-swappy-reasoning-effort-levels low high\n",
+			wantLevels: []string{"low", "high"},
+		},
+		{
+			name:       "mixed comma and space separated",
+			script:     ": --llama-swappy-reasoning-effort-levels low,high xhigh\n",
+			wantLevels: []string{"low", "high", "xhigh"},
+		},
+		{
+			name:         "rejected list",
+			script:       ": --llama-swappy-reasoning-effort-rejected minimal,medium,max\n",
+			wantRejected: []string{"minimal", "medium", "max"},
+		},
+		{
+			name: "both lists on separate lines",
+			script: ": --llama-swappy-reasoning-effort-levels low,high,xhigh\n" +
+				": --llama-swappy-reasoning-effort-rejected minimal,medium,max\n",
+			wantLevels:   []string{"low", "high", "xhigh"},
+			wantRejected: []string{"minimal", "medium", "max"},
+		},
+		{
+			name:       "unknown levels dropped, known kept in order",
+			script:     ": --llama-swappy-reasoning-effort-levels low,bogus,high\n",
+			wantLevels: []string{"low", "high"},
+		},
+		{
+			name:       "duplicates removed, order kept",
+			script:     ": --llama-swappy-reasoning-effort-levels high,low,high\n",
+			wantLevels: []string{"high", "low"},
+		},
+		{
+			name:       "case normalized",
+			script:     ": --llama-swappy-reasoning-effort-levels LOW,XHigh\n",
+			wantLevels: []string{"low", "xhigh"},
+		},
+		{
+			name:       "consumption stops at the next flag",
+			script:     ": --llama-swappy-reasoning-effort-levels low -c 4096\n",
+			wantLevels: []string{"low"},
+		},
+		{
+			name:       "flag without values yields no list",
+			script:     ": --llama-swappy-reasoning-effort-levels\n",
+			wantLevels: nil,
+		},
+		{
+			name:       "only unknown values yield no list",
+			script:     ": --llama-swappy-reasoning-effort-levels bogus\n",
+			wantLevels: nil,
+		},
+		{
+			name: "last uncommented occurrence wins",
+			script: ": --llama-swappy-reasoning-effort-levels low\n" +
+				"#: --llama-swappy-reasoning-effort-levels medium\n" +
+				": --llama-swappy-reasoning-effort-levels high\n",
+			wantLevels: []string{"high"},
+		},
+		{
+			name:       "commented-out hint ignored",
+			script:     "# : --llama-swappy-reasoning-effort-levels low\nexec llama-server -c 8192\n",
+			wantLevels: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeFile(t, "run.sh", tc.script)
+			info, err := Inspect(path, 12390)
+			if err != nil {
+				t.Fatalf("Inspect: %v", err)
+			}
+			if !slices.Equal(info.DeclaredReasoningEffortLevels, tc.wantLevels) {
+				t.Errorf("DeclaredReasoningEffortLevels = %v, want %v",
+					info.DeclaredReasoningEffortLevels, tc.wantLevels)
+			}
+			if !slices.Equal(info.DeclaredReasoningEffortRejected, tc.wantRejected) {
+				t.Errorf("DeclaredReasoningEffortRejected = %v, want %v",
+					info.DeclaredReasoningEffortRejected, tc.wantRejected)
+			}
+		})
 	}
 }

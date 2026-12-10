@@ -239,10 +239,12 @@ type modelInfo struct {
 	// --chat-template-kwargs); omitted when the script declares none.
 	DefaultReasoningEffort string `json:"defaultReasoningEffort,omitempty"`
 	// ReasoningEffortLevels / ReasoningEffortRejected are the chat
-	// template's reasoning-effort capabilities as probed from the
-	// loaded engine's /props endpoint (cached across restarts);
-	// omitted when the caps are unknown (model never loaded, engine
-	// without the endpoint, or an older llama.cpp build).
+	// template's reasoning-effort capabilities: the lists the run
+	// script declares via the --llama-swappy-reasoning-effort-levels /
+	// -rejected pseudo-flags win when present (the owner's explicit
+	// statement, e.g. on Strata hint lines); otherwise the caps probed
+	// from the loaded engine's /props endpoint are reported (cached
+	// across restarts); omitted when both are unknown.
 	ReasoningEffortLevels   []string `json:"reasoningEffortLevels,omitempty"`
 	ReasoningEffortRejected []string `json:"reasoningEffortRejected,omitempty"`
 }
@@ -312,6 +314,15 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 				mi.ReasoningEffortLevels = c.Levels
 				mi.ReasoningEffortRejected = c.Rejected
 			}
+		}
+		// Script-declared level lists take precedence over the
+		// probed caps: they are the owner's explicit statement
+		// (engines like Strata do not answer /props at all).
+		if l := s.infos[key].DeclaredReasoningEffortLevels; len(l) > 0 {
+			mi.ReasoningEffortLevels = l
+		}
+		if r := s.infos[key].DeclaredReasoningEffortRejected; len(r) > 0 {
+			mi.ReasoningEffortRejected = r
 		}
 		resp.Models = append(resp.Models, mi)
 	}

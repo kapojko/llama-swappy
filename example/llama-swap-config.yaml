@@ -50,6 +50,21 @@ models:
     cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b.sh
     proxy: http://127.0.0.1:${PORT}
 
+  # Strata engine: the script's ': ...' hint lines declare the metadata
+  # (context, slots, reasoning, vision) and the thinking-mode lists via
+  # the --llama-swappy-reasoning-effort-{levels,rejected} pseudo-flags,
+  # because the engine does not answer /props.
+  qwen4-35b-a3b-strata:
+    name: "Qwen4-35B-A3B (Strata)"
+    cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b_strata.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  inkling-2-mini:
+    enabled: false
+    name: "Inkling-2-Mini"
+    cmd: env PORT=${PORT} /home/yury/run_inkling-2-mini_strata.sh
+    proxy: http://127.0.0.1:${PORT}
+
   # Windows: the script declares param([int]$Port) and receives the port
   # as -Port ${PORT}; see run_qwen3.8-27b.ps1 for the template.
   # qwen3.8-27b:

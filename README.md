@@ -108,7 +108,12 @@ GET /llama-swappy/info
   template's reasoning-effort capabilities: the effort values the
   template renders distinctly (`none` disables thinking) and the ones
   it raises on (llama-server answers requests naming them with 400).
-  They are probed from the loaded model's `/props` endpoint right after
+  A run script can declare both lists statically with the
+  `--llama-swappy-reasoning-effort-levels` /
+  `--llama-swappy-reasoning-effort-rejected` pseudo-flags (see "Metadata
+  hints in run scripts"); script-declared lists take precedence over
+  the probe. Otherwise the lists are probed from the loaded model's
+  `/props` endpoint right after
   a load (recent llama.cpp builds report `chat_template_caps` there)
   and cached in the OS cache dir, so clients can see them before the
   model is loaded again: `%LOCALAPPDATA%\llama-swappy\caps.json` on
@@ -507,6 +512,23 @@ last uncommented occurrence in the script. A hint line can also declare an
 image reader when the real flag lives in the runner's own config, e.g.
 `llama-swappy-metadata --vision` for Strata or
 `llama-swappy-metadata -mm "$MMPROJ"` for llama-server.
+
+Runners without a `/props`-style capability report (e.g. Strata) can
+declare the thinking-mode lists the same way, with the llama-swappy
+pseudo-flags (not engine flags):
+
+```bash
+: --llama-swappy-reasoning-effort-levels low,high,xhigh
+: --llama-swappy-reasoning-effort-rejected minimal,medium,max
+```
+
+Levels are the known set `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`,
+comma- or space-separated; unknown tokens are dropped with a warning and
+the declaration order is kept (list them lowest to highest). The lists
+are reported as `reasoningEffortLevels` / `reasoningEffortRejected` and
+take precedence over the probed caps (see above); see
+`example/run_qwen4-35b-a3b_strata.sh` and
+`example/run_inkling-2-mini_strata.sh` for complete examples.
 
 ## Behavior
 

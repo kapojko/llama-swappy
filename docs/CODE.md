@@ -211,7 +211,9 @@ endpoints itself (never proxied to a model; any wrong method gets 405):
   the per-request context, `slots` the parallel slot count, both
   omitted when unknown — plus the reasoning-effort fields
   `defaultReasoningEffort` (script-derived) and `reasoningEffortLevels`
-  / `reasoningEffortRejected` (probed from the engine, cached; see
+  / `reasoningEffortRejected` (the lists the run script declares via
+  the `--llama-swappy-reasoning-effort-{levels,rejected}` pseudo-flags
+  win; otherwise the lists probed from the engine and cached — see
   Reasoning-effort caps below). Intended for
   clients such as the pi agent to configure models automatically.
 - `GET /v1/models` — the standard OpenAI model list, so generic
@@ -284,7 +286,15 @@ metadata for runners that hide the real flags in their own config: bash
 llama-swappy-metadata {}`) are both parsed as plain flags. Hint values
 must be literal numbers. A hint line can also declare an image reader
 (`--vision` for Strata, `-mm`/`--mmproj` for llama-server) when the
-real flag lives in the runner's own config file.
+real flag lives in the runner's own config file, and the thinking-mode
+lists via the `--llama-swappy-reasoning-effort-levels LEVEL[,LEVEL...]`
+and `--llama-swappy-reasoning-effort-rejected ...` pseudo-flags (not
+engine flags): comma- or space-separated known levels (`none`/
+`minimal`/`low`/`medium`/`high`/`xhigh`/`max`), case-normalized,
+unknown tokens dropped with a warning, duplicates removed, order kept.
+They carry the same meaning as the probed `/props` caps and take
+precedence over them in `/llama-swappy/info` — the point being engines
+like Strata, which do not answer `/props` at all.
 
 ## Reasoning-effort caps (optional)
 
@@ -295,6 +305,12 @@ template renders distinctly (`none` disables thinking),
 `reasoning_effort_rejected` the ones it raises on — requests naming a
 rejected level are answered 400 by llama-server. Clients such as the pi
 agent use this to offer only valid thinking levels per model.
+
+Engines without the endpoint (Strata) can instead declare the lists
+statically in the run script via the `--llama-swappy-reasoning-effort-
+{levels,rejected}` pseudo-flags (see Model metadata above); script-
+declared lists take precedence over probed caps in
+`/llama-swappy/info`.
 
 `internal/caps` probes the freshly loaded model's `/props` endpoint
 (right after readiness, in its own goroutine from the manager's

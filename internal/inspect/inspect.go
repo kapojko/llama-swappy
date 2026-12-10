@@ -8,6 +8,7 @@ package inspect
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -49,6 +50,64 @@ type Info struct {
 	// uncommented occurrence wins). Empty means the script declares no
 	// default and the chat template's own default applies.
 	DefaultReasoningEffort string
+	// DeclaredReasoningEffortLevels and DeclaredReasoningEffortRejected
+	// are the level lists the script declares via the llama-swappy
+	// pseudo-flags --llama-swappy-reasoning-effort-levels and
+	// --llama-swappy-reasoning-effort-rejected (comma-separated lists of
+	// known levels, e.g. on a Strata ': ...' hint line, whose engine does
+	// not answer /props). They carry the same meaning as the probed caps
+	// and take precedence over them in /llama-swappy/info. nil means the
+	// script declares no list.
+	DeclaredReasoningEffortLevels   []string
+	DeclaredReasoningEffortRejected []string
+}
+
+// normalizeLevels cleans a declared effort level list: lower-cased and
+// trimmed, unknown levels dropped with a warning (a typo in a script
+// must not become a level clients are offered), duplicates removed,
+// declaration order kept (scripts list levels lowest to highest). It
+// returns nil when no known level remains.
+func normalizeLevels(vals []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range vals {
+		l := normalizeEffort(v)
+		if l == "" {
+			if t := strings.TrimSpace(v); t != "" {
+				slog.Default().Warn("ignored unknown reasoning effort level in run script",
+					"level", t)
+			}
+			continue
+		}
+		if !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// collectLevelValues gathers the tokens of a declared effort level
+// list. The line tokenizer splits unquoted commas into separate tokens,
+// so "low,high,xhigh" arrives as three of them — and in the equals form
+// (--flag=minimal,low) even the first fragment ends up glued to the
+// flag while the rest follow as plain value tokens. The list is
+// therefore the equals-form value (if any) plus every following token
+// that is a value rather than a flag. It returns the list values and
+// the index of the first token the caller must not consume again.
+func collectLevelValues(tokens []string, start int, hasVal bool, val string) ([]string, int) {
+	var vals []string
+	if hasVal {
+		vals = append(vals, strings.Split(val, ",")...)
+	}
+	for i := start; i < len(tokens); i++ {
+		v, ok := flagValue(tokens[i])
+		if !ok {
+			return vals, i
+		}
+		vals = append(vals, strings.Split(v, ",")...)
+	}
+	return vals, len(tokens)
 }
 
 // effortLevels are the reasoning effort levels llama-server and its
@@ -300,6 +359,22 @@ func splitLine(s string) ([]string, error) {
 func applyFlags(tokens []string, info *Info) {
 	for i := 0; i < len(tokens); i++ {
 		name, val, hasVal := splitFlag(tokens[i])
+		// The level-list pseudo-flags carry a variable-length list
+		// (the tokenizer splits commas into separate tokens), so
+		// they must be handled before the single-value lookahead
+		// below consumes the first list token.
+		if name == "--llama-swappy-reasoning-effort-levels" ||
+			name == "--llama-swappy-reasoning-effort-rejected" {
+			vals, next := collectLevelValues(tokens, i+1, hasVal, val)
+			levels := normalizeLevels(vals)
+			if name == "--llama-swappy-reasoning-effort-levels" {
+				info.DeclaredReasoningEffortLevels = levels
+			} else {
+				info.DeclaredReasoningEffortRejected = levels
+			}
+			i = next - 1 // the loop's i++ lands on next
+			continue
+		}
 		if !hasVal && i+1 < len(tokens) {
 			if v, ok := flagValue(tokens[i+1]); ok {
 				val, hasVal = v, true

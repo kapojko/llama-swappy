@@ -67,3 +67,15 @@ models:
     name: "Swift 1.5 Qwen3.8-Flash-Next"
     cmd: env PORT=${PORT} /home/yury/run_swift-1.5-qwen3.8-flash-next_strata.sh
     proxy: http://127.0.0.1:${PORT}
+
+  inkling-2-mini:
+    enabled: false
+    name: "Inkling-2-Mini"
+    cmd: env PORT=${PORT} /home/yury/run_inkling-2-mini_strata.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  qwen4-35b-a3b-strata:
+    enabled: true
+    name: "Qwen4-35B-A3B (Strata)"
+    cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b_strata.sh
+    proxy: http://127.0.0.1:${PORT}

@@ -3,6 +3,7 @@ package inspect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,11 @@ type wantModel struct {
 	reasoning   *bool
 	vision      *bool
 	effort      string
+	// levels / rejected are the effort level lists declared via the
+	// --llama-swappy-reasoning-effort-* pseudo-flags (Strata hint
+	// lines); nil when the script declares none.
+	levels   []string
+	rejected []string
 }
 
 func wantBool(b bool) *bool { return &b }
@@ -78,6 +84,21 @@ var machineExpectations = map[string]map[string]wantModel{
 			// Strata: metadata comes from the ': ...' no-op hint lines.
 			contextSize: 131072, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "",
+		},
+		"inkling-2-mini": {
+			// Strata: the effort level lists come from the
+			// --llama-swappy-reasoning-effort-levels hint line; the
+			// engine cannot read pictures, so no --vision hint.
+			contextSize: 131072, slots: 1, reasoning: wantBool(true),
+			vision: nil, effort: "medium",
+			levels: []string{"none", "minimal", "low", "medium", "high", "max"},
+		},
+		"qwen4-35b-a3b-strata": {
+			// Strata: level lists from the pseudo-flag hint lines.
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: wantBool(true), effort: "high",
+			levels:   []string{"low", "high", "xhigh"},
+			rejected: []string{"minimal", "medium", "max"},
 		},
 	},
 	"YKAPOYKO-WS_windows": {
@@ -193,6 +214,14 @@ func TestRealMachineScriptsParse(t *testing.T) {
 			if info.DefaultReasoningEffort != want.effort {
 				t.Errorf("machine %q model %q: DefaultReasoningEffort = %q, want %q",
 					machine, key, info.DefaultReasoningEffort, want.effort)
+			}
+			if !slices.Equal(info.DeclaredReasoningEffortLevels, want.levels) {
+				t.Errorf("machine %q model %q: DeclaredReasoningEffortLevels = %v, want %v",
+					machine, key, info.DeclaredReasoningEffortLevels, want.levels)
+			}
+			if !slices.Equal(info.DeclaredReasoningEffortRejected, want.rejected) {
+				t.Errorf("machine %q model %q: DeclaredReasoningEffortRejected = %v, want %v",
+					machine, key, info.DeclaredReasoningEffortRejected, want.rejected)
 			}
 		}
 		// Every run script in the fixture directory must be referenced by
