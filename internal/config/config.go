@@ -94,11 +94,27 @@ type PoweroffConfig struct {
 	Command     string `yaml:"command,omitempty"`
 }
 
+// ReloadConfig controls automatic reloading of model definitions. The
+// section is optional and enabled by default. Enabled is a pointer so an
+// omitted enabled key can be distinguished from an explicit false value.
+type ReloadConfig struct {
+	Enabled *bool `yaml:"enabled,omitempty"`
+}
+
+// IsEnabled reports whether automatic reload is enabled. An absent
+// section, an absent enabled key, or enabled: true all mean enabled.
+func (r *ReloadConfig) IsEnabled() bool {
+	return r == nil || r.Enabled == nil || *r.Enabled
+}
+
 // Config is the application configuration.
 type Config struct {
 	GlobalTTL int64            `yaml:"globalTTL"`
 	StartPort int              `yaml:"startPort"`
 	Models    map[string]Model `yaml:"models"`
+	// Reload is nil when the config has no reload section at all. Reload
+	// is enabled by default; only model definitions are replaced live.
+	Reload *ReloadConfig `yaml:"reload,omitempty"`
 	// Monitor is nil when the config has no monitor section at all.
 	Monitor *MonitorConfig `yaml:"monitor,omitempty"`
 	// Poweroff is nil when the config has no poweroff section at all.

@@ -86,8 +86,8 @@ GET /llama-swappy/info
   `failed` (with `error`) when the command failed and counting stopped.
 - Each model is reported with `enabled` — the optional per-model
   `enabled` config key, `true` when omitted (see "Config format").
-- Per-model fields are derived at startup by parsing the model's run
-  script (or the `cmd` line itself when there is no wrapper script):
+- Per-model fields are derived at startup and after model reloads by parsing
+  the model's run script (or the `cmd` line itself when there is no wrapper script):
   `contextSize` from `-c`/`--ctx-size` (last uncommented occurrence),
   `slots` from `-np`/`--parallel`, `reasoning` from `--reasoning`,
   `defaultReasoningEffort` from `--reasoning-effort` or
@@ -137,6 +137,12 @@ GET /llama-swappy/info
 
   `unloaded` is `null` when no model was loaded. Handy to free VRAM on
   demand, e.g. `curl -X POST http://127.0.0.1:12380/llama-swappy/unload`.
+- `POST /llama-swappy/reload` manually reloads the config file through the
+  same path used by automatic file watching. It works even with
+  `reload.enabled: false`. A valid file returns `{"reloaded":true}`; broken
+  YAML or a validation error returns HTTP 400 with `reloaded:false` and an
+  `error`, leaving the last good configuration active. Only model definitions
+  are replaced; restart-only settings remain unchanged.
 - `POST /llama-swappy/reset` resets the idle poweroff counter to the
   state it has just after a startup: any countdown is cancelled, the
   counter is disarmed (it arms again on the next model load and counts
@@ -300,9 +306,9 @@ alongside the startup, load/unload and proxy lines.
 
 ## Config backup (optional)
 
-An optional config backup: at startup llama-swappy mirrors the config
-file and every launch script referenced by a model's `cmd` into a
-per-machine directory, so you can keep (e.g. in a git repository) the
+An optional config backup: at startup and after model-changing reloads,
+llama-swappy mirrors the config file and every launch script referenced by a
+model's `cmd` into a per-machine directory, so you can keep (e.g. in a git repository) the
 live configs of many machines and inspect another machine's launch setup
 from anywhere. It is fully opt-in: without an enabled `backup` section
 nothing is written and the backup directory is never touched.
@@ -322,15 +328,16 @@ backup:
   script referenced by a model's `cmd` (the `.sh`/`.bash`/`.ps1`/`.bat`/
   `.cmd` token); relative script paths are resolved against the config
   file's directory. Each file is stored under its base name.
-- On startup the machine directory is reconciled against the current
-  files: new files are copied in, changed files are overwritten, and files
-  no longer referenced are deleted. If anything changed, a dated entry
-  listing the changes is appended to `CHANGELOG.txt` in the machine
-  directory and the update is logged to the stderr log; if nothing
-  changed, nothing happens.
+- At startup, and after a reload that changes model definitions, the machine
+  directory is reconciled against the current files: new files are copied in,
+  changed files are overwritten, and files no longer referenced are deleted.
+  Reload backups use the backup settings captured at startup; backup-setting
+  edits require a restart. If anything changed, a dated entry listing the
+  changes is appended to `CHANGELOG.txt` in the machine directory and the
+  update is logged to the stderr log; if nothing changed, nothing happens.
 - Backup is best-effort: a failure (missing or unreadable file, unwritable
   directory, ...) is logged as a warning and never prevents the app from
-  starting.
+  starting or completing a reload.
 
 ## Native llama-server endpoints (`/llama/...`)
 
@@ -367,6 +374,11 @@ globalTTL: 900
 # Port the active model's llama-server listens on (${PORT} is substituted)
 startPort: 12390
 
+# Reload model definitions when this file changes (default: true).
+# Other sections and this setting require a restart.
+reload:
+  enabled: true
+
 # Optional hardware monitoring (see "Hardware monitoring")
 monitor:
   enabled: true
@@ -396,10 +408,11 @@ models:
 ```
 
 `globalTTL`, `startPort`, `models` (with per-model `name`, `cmd`,
-`proxy` and optional `maxTokens` and `enabled`), the optional `monitor`
-section, the optional `poweroff` section and the optional `backup`
-section are supported. `${PORT}` in `proxy` is always replaced with
-`startPort` — the single active model always uses that port.
+`proxy` and optional `maxTokens` and `enabled`), the optional `reload`,
+`monitor`, `poweroff` and `backup` sections are supported. Automatic reload
+is enabled by default; set `reload.enabled: false` to disable file watching.
+The manual `POST /llama-swappy/reload` endpoint remains available either way.
+`${PORT}` in `proxy` is always replaced with `startPort` — the single active model always uses that port.
 
 A model's `enabled` key is optional and defaults to `true`: an omitted
 key (or `enabled: true`) means the model is usable, while
@@ -540,6 +553,13 @@ take precedence over the probed caps (see above); see
   the start is scheduled for an automatic retry (see below). A request
   naming a model configured with `enabled: false` is rejected with
   403 `"model <key> is disabled"` before anything starts.
+- **Config reload**: with `reload.enabled` (the default), fsnotify watches the
+  config file. Valid model changes are applied without restarting the proxy;
+  invalid files are ignored with a warning. An already-loaded model keeps its
+  load-time YAML and parsed-script snapshot until it unloads, then the next
+  start uses the new definition. `globalTTL`, `startPort`, `monitor`,
+  `poweroff`, `backup`, and `reload.enabled` changes require restart.
+  `POST /llama-swappy/reload` invokes the same reload manually.
 - **Proxy**: the request is reverse-proxied to the model's `proxy` URL and
   streamed back.
 - **Idle unload**: if no requests arrive for `globalTTL` seconds, the model

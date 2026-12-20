@@ -4,7 +4,8 @@
 // machines and inspect another machine's launch setup from anywhere.
 //
 // The feature is fully opt-in (see config.BackupConfig). When enabled,
-// Sync at startup reconciles <dir>/<machineName>/ against the current
+// Sync at startup and after model-changing reloads reconciles
+// <dir>/<machineName>/ against the current
 // files: new files are copied in, changed files are overwritten, files
 // that are no longer referenced are deleted, and a dated entry is
 // appended to CHANGELOG.txt describing the change.

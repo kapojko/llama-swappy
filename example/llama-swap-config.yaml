@@ -10,6 +10,13 @@ globalTTL: 1800
 # Start assigning ports from 12390 (llama-server instances)
 startPort: 12390
 
+# Automatically reload model definitions when this file changes (default: true).
+# Only models are reloaded. globalTTL, startPort, monitor, poweroff, backup,
+# and this section require an application restart. You can also trigger the
+# same reload manually with POST /llama-swappy/reload, even when disabled here.
+reload:
+  enabled: true
+
 # Optional hardware monitoring: samples GPUs (0-N), CPU, RAM and NVMe
 # devices every `interval`, writes JSONL logs to `logDir` (one file per
 # day, old files deleted after `retentionDays`) and serves

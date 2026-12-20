@@ -17,11 +17,11 @@ import (
 	"llama-swappy/internal/backup"
 	"llama-swappy/internal/caps"
 	"llama-swappy/internal/config"
-	"llama-swappy/internal/inspect"
 	"llama-swappy/internal/model"
 	"llama-swappy/internal/monitor"
 	"llama-swappy/internal/poweroff"
 	"llama-swappy/internal/proxy"
+	"llama-swappy/internal/reload"
 )
 
 var (
@@ -72,12 +72,8 @@ func capsStorePath(log *slog.Logger) string {
 // template's reasoning-effort capabilities (llama-server's /props;
 // absent on other engines and older builds) and caches the result.
 // Best-effort: a failed probe keeps whatever the cache holds.
-func probeModelCaps(log *slog.Logger, store *caps.Store, cfg *config.Config, key string) {
-	def, ok := cfg.Models[key]
-	if !ok {
-		return
-	}
-	c, ok := caps.Probe(context.Background(), def.ProxyURL(cfg.StartPort))
+func probeModelCaps(log *slog.Logger, store *caps.Store, key string, def config.Model, proxyURL string) {
+	c, ok := caps.Probe(context.Background(), proxyURL)
 	if !ok {
 		log.Debug("caps probe: engine reported no chat template caps", "model", key)
 		return
@@ -100,7 +96,7 @@ func syncConfigBackup(log *slog.Logger, cfg *config.Config, cfgPath string) {
 	}
 	sources, warns := backup.SourcesForConfig(cfg, cfgPath)
 	for _, w := range warns {
-		log.Warn("config backup: "+w)
+		log.Warn("config backup: " + w)
 	}
 	// Drop sources whose current file is missing on disk (e.g. a script
 	// that was deleted but not yet removed from the config): it cannot be
@@ -136,48 +132,11 @@ func run(ctx context.Context, cfgPath, listen string) error {
 	// at startup and available for /llama-swappy/info. A model whose
 	// script cannot be read is still usable; it is just reported without
 	// the derived fields.
-	infos := make(map[string]inspect.Info, len(cfg.Models))
-	for key, m := range cfg.Models {
-		if !m.IsEnabled() {
-			log.Info("model disabled in config", "model", key)
-		}
-		info, err := inspect.Inspect(m.Cmd, cfg.StartPort)
-		if err != nil {
-			log.Warn("model metadata: parse failed", "model", key, "err", err)
-			continue
-		}
-		infos[key] = info
-		attrs := []any{"model", key, "name", m.Name}
-		if info.ContextSize > 0 {
-			attrs = append(attrs, "contextSize", info.ContextSize)
-		}
-		if info.Slots > 0 {
-			attrs = append(attrs, "slots", info.Slots)
-		}
-		if mt := inspect.MaxTokens(m.MaxTokens, info); mt > 0 {
-			attrs = append(attrs, "maxTokens", mt)
-		}
-		if info.Reasoning != nil {
-			attrs = append(attrs, "reasoning", *info.Reasoning)
-		}
-		if info.Vision != nil {
-			attrs = append(attrs, "vision", *info.Vision)
-		}
-		if info.DefaultReasoningEffort != "" {
-			attrs = append(attrs, "defaultReasoningEffort", info.DefaultReasoningEffort)
-		}
-		if len(info.DeclaredReasoningEffortLevels) > 0 {
-			attrs = append(attrs, "reasoningEffortLevels", info.DeclaredReasoningEffortLevels)
-		}
-		if len(info.DeclaredReasoningEffortRejected) > 0 {
-			attrs = append(attrs, "reasoningEffortRejected", info.DeclaredReasoningEffortRejected)
-		}
-		log.Info("model metadata", attrs...)
-	}
-	// Config backup is fully optional and runs once at startup: it
-	// mirrors the config file and every referenced launch script into
-	// <dir>/<machineName>/. A failure never prevents the app from
-	// starting — it is logged and ignored.
+	infos := inspectModels(log, cfg)
+	// Config backup is fully optional and runs at startup; model-changing
+	// reloads invoke it through cmd/reload.go. It mirrors the config file
+	// and every referenced launch script into <dir>/<machineName>/. A
+	// failure never prevents startup or reload — it is logged and ignored.
 	if cfg.Backup != nil && cfg.Backup.Enabled {
 		syncConfigBackup(log, cfg, cfgPath)
 	}
@@ -217,12 +176,13 @@ func run(ctx context.Context, cfgPath, listen string) error {
 	// poweroff counter. OnEvent runs with the manager's lock held, so
 	// the handlers must not block or call back into the manager: the
 	// caps probe (a short HTTP request) runs in its own goroutine.
-	onEvent := func(action, key string) {
+	onEvent := func(event model.Event) {
+		action, key := event.Action, event.Key
 		mon.ModelEvent(action, key)
 		switch action {
 		case model.EventLoaded:
 			po.OnLoaded()
-			go probeModelCaps(log, capsStore, cfg, key)
+			go probeModelCaps(log, capsStore, key, event.Definition, event.ProxyURL)
 		case model.EventUnloaded:
 			po.OnUnloaded()
 		}
@@ -230,6 +190,29 @@ func run(ctx context.Context, cfgPath, listen string) error {
 	mgr := model.New(cfg, model.Options{Logger: log, Out: os.Stdout, OnEvent: onEvent})
 	defer mgr.Close()
 	server := proxy.New(cfg, mgr, log, infos, mon, po, capsStore)
+	reloader := newModelReloader(log, cfgPath, mgr.State(), func(next *config.Config) {
+		syncConfigBackup(log, next, cfgPath)
+	})
+	// The manual endpoint uses the same serialized reload path as the
+	// watcher, including when automatic watching is disabled.
+	server.SetReloadFunc(reloader.Reload)
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	if cfg.Reload.IsEnabled() {
+		watcher, watchErr := reload.New(watchCtx, cfgPath, log, func() {
+			if err := reloader.Reload(); err != nil {
+				log.Warn("config reload rejected", "file", cfgPath, "err", err)
+			}
+		})
+		if watchErr != nil {
+			log.Warn("config watcher unavailable; manual reload remains available", "err", watchErr)
+		} else {
+			defer watcher.Close()
+		}
+	} else {
+		log.Info("automatic config reload disabled; manual reload remains available")
+	}
 
 	// The app start is the first application-side record of the
 	// monitor's JSONL log (no-op when monitoring is disabled).
@@ -253,6 +236,7 @@ func run(ctx context.Context, cfgPath, listen string) error {
 	defer stop()
 	select {
 	case <-sigCtx.Done():
+		cancelWatch()
 		log.Info("shutting down")
 	case err := <-errCh:
 		return fmt.Errorf("server: %w", err)

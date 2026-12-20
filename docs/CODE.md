@@ -225,6 +225,11 @@ endpoints itself (never proxied to a model; any wrong method gets 405):
   running and the next request restarts the model). Answers with the
   key of the stopped model as `unloaded`, or `null` when nothing was
   loaded.
+- `POST /llama-swappy/reload` — manually invokes the same serialized reload
+  path as the file watcher, even when `reload.enabled: false`. It returns
+  `{"reloaded":true}` on success, or HTTP 400 with `reloaded:false` and an
+  `error` when the file cannot be loaded or validated; the last good config
+  remains active.
 - `POST /llama-swappy/reset` — resets the idle poweroff counter to the
   just-started state (see Idle poweroff above): countdown cancelled,
   disarmed, note and error cleared. Answers `enabled`, `previous` (the
@@ -251,7 +256,8 @@ endpoints itself (never proxied to a model; any wrong method gets 405):
   whitelist lives in the proxy so a fronting reverse proxy only needs
   one stable routing rule for the `/llama/` prefix.
 
-**Model metadata** is parsed at startup from each model's run script
+**Model metadata** is parsed at startup and after model reloads from each
+model's run script
 (`internal/inspect`): the wrapper script referenced by `cmd` (a token
 ending in `.sh`, `.bash`, `.ps1`, `.bat` or `.cmd`, after `${PORT}`
 substitution) is read; if there is none, the `cmd` line itself is parsed
@@ -277,8 +283,8 @@ per-request context (total/slots); for `np=1` models it is unchanged.
 (With `--kv-unified` llama-server may let a slot exceed its equal
 share; the scripts llama-swappy runs do not use it.) A model whose script cannot be read or
 parsed (missing file, binary, ...) still works and is listed, but
-without the derived fields; the failure is logged as a warning at
-startup. Each model's parsed metadata is also logged at startup.
+without the derived fields; the failure is logged as a warning at startup
+or reload. Each model's parsed metadata is also logged at startup and reload.
 Every uncommented line is tokenized, so no-op "hint" lines can declare
 metadata for runners that hide the real flags in their own config: bash
 `:` no-op arguments (`: -c 115000 -np 1`) and a PowerShell stub function
@@ -470,11 +476,16 @@ event wiring) is covered by hermetic unit tests.
 
 ## Config
 
-YAML with five top-level keys (see `example/llama-swap-config.yaml`):
+YAML with six top-level keys (see `example/llama-swap-config.yaml`):
 
 - `globalTTL` — idle seconds before unload
 - `startPort` — single port reused by whichever model is active; `${PORT}`
   in each model's `cmd` and `proxy` URL is substituted with it
+- `reload` — optional `{enabled?}` section; omitted or `enabled: true`
+  watches the config file automatically. Only `models` is replaced live;
+  `globalTTL`, `startPort`, `monitor`, `poweroff`, `backup`, and this
+  section's setting require restart. `POST /llama-swappy/reload` is the
+  manual equivalent of a file event.
 - `models` — map of model key -> `{name, cmd, proxy, maxTokens?,
   enabled?}`. `enabled?` is a `*bool`: an omitted key counts as
   enabled, `enabled: false` keeps the model configured but never
@@ -482,7 +493,7 @@ YAML with five top-level keys (see `example/llama-swap-config.yaml`):
   manager's start path refuses it as a second line of defense),
   `GET /v1/models` hides it, and `/llama-swappy/info` keeps it in the
   `models` array with `"enabled": false`. Its run script is still
-  parsed at startup (metadata) and still backed up. A config whose
+  parsed at startup/reload (metadata) and still backed up. A config whose
   models are all disabled is valid: the app starts and loads nothing.
 - `monitor` — optional `{enabled, logDir?, interval?, retentionDays?}`
   hardware monitoring section (see above)
@@ -493,15 +504,39 @@ YAML with five top-level keys (see `example/llama-swap-config.yaml`):
 - `backup` — optional `{enabled, dir, machineName?}` config backup section
   (see Config backup below); enabled requires an absolute `dir`
 
+## Config reload
+
+`internal/reload` uses fsnotify on the config file's parent directory, with a
+short debounce, so both direct writes and editor rename/replace operations
+work on Windows and Linux/WSL. A watcher initialization failure is logged and
+leaves the manual endpoint available. `cmd/reload.go` serializes watcher and
+HTTP reload requests, loads and validates the complete new file, and rejects
+read, YAML, or validation errors without changing the last good snapshot.
+
+Only the `models` map is taken from the new file. The runtime copy retains
+the startup TTL, port, monitor, poweroff, backup, and reload settings, and
+logs a warning for ignored changes. New model metadata is inspected with the
+startup `startPort` and published together with the model map through the
+immutable `internal/state` store.
+
+Each active model retains its YAML definition, parsed `inspect.Info`, and
+proxy URL from its start. Routing, `/info`, `/v1/models`, and the caps probe
+use that snapshot while it is active, even if reload removes or disables the
+key. After any unload, the snapshot is discarded; the next start uses the
+newest config, or does not start a deleted/disabled model. Model-changing
+reloads run the existing backup reconciler with the startup backup settings;
+backup failures remain best-effort warnings.
+
 ## Config backup (optional)
 
 The `backup` section (absent or `enabled: false` by default) mirrors the
 live configuration into a per-machine directory, so a user can keep, for
 example, a git repository holding the configs of many machines and inspect
-another machine's launch setup from anywhere. It runs **once at startup**
-(`internal/backup`, wired from `cmd/root.go` right after the config is
-loaded) and is strictly best-effort: any failure is logged as a warning and
-never prevents the app from starting.
+another machine's launch setup from anywhere. It runs at startup and after
+model-changing reloads (`internal/backup`, wired from `cmd/root.go` and
+`cmd/reload.go`) and is strictly best-effort: any failure is logged as a
+warning and never prevents the app from starting or completing a reload.
+Reload backups use the backup settings captured at startup.
 
 **Sources.** `backup.SourcesForConfig` derives the files that make up the
 current configuration: the config file itself (the `--config` path) plus
@@ -519,8 +554,8 @@ treated as outdated and removed).
 OS (`os.Hostname` + `runtime.GOOS`, e.g. `workpc_linux`), which works on both
 Windows and Linux. The name is sanitized of path-unsafe characters before use.
 
-**Reconcile.** On startup the machine directory is reconciled against the
-current files:
+**Reconcile.** At startup and after model-changing reloads the machine
+directory is reconciled against the current files:
 - a current file absent from the backup is copied in ("added"),
 - a current file whose backup copy differs is overwritten ("updated"),
 - a backup file no longer in the source set (and not `CHANGELOG.txt`) is
@@ -539,16 +574,24 @@ section is always valid).
 - `main.go` — entrypoint
 - `build.ps1`, `build.sh` — build helper scripts (wrappers around
   `go build`; optional output path argument)
-- `cmd/root.go` — cobra CLI: `--config` (required), `--listen`, `--version`
+- `cmd/root.go` — cobra CLI and application wiring: `--config` (required),
+  `--listen`, `--version`
+- `cmd/reload.go` — shared metadata inspection and serialized model-only
+  reload/backup coordination
 - `cmd/version.go` — version constant (`Version`)
-- `internal/config` — YAML load/validate (incl. the optional `backup` section)
+- `internal/config` — YAML load/validate (incl. optional `reload` and
+  `backup` sections)
+- `internal/state` — immutable config/metadata snapshots shared by manager
+  and proxy
+- `internal/reload` — fsnotify config-file watcher
 - `internal/inspect` — model metadata parsing from run scripts
   (`ScriptTokens` also exposes the wrapper-script paths referenced by a cmd,
   used by config backup)
 - `internal/caps` — chat template reasoning-effort caps: `/props` probe
   of the loaded engine plus the cross-restart JSON cache in the OS cache dir
 - `internal/backup` — optional per-machine config backup (config file +
-  referenced launch scripts), reconciled at startup with a CHANGELOG
+  referenced launch scripts), reconciled at startup and after model reloads
+  with a CHANGELOG
 - `internal/model` — model lifecycle (start, readiness, idle, stop;
   `Options.OnEvent` lifecycle callback, multiplexed by the CLI to the
   monitor and the poweroff counter; `SplitCommandLine` is also used by
@@ -562,5 +605,5 @@ section is always valid).
 - `internal/poweroff` — optional idle poweroff: event-driven countdown,
   platform safety check (`/proc` scan on Linux), poweroff command
   execution, status for `/llama-swappy/info`
-- `internal/proxy` — OpenAI listener + reverse proxy + info/unload/reset/monitor endpoints
+- `internal/proxy` — OpenAI listener + reverse proxy + info/unload/reload/reset/monitor endpoints
 - `internal/version` — application version constant

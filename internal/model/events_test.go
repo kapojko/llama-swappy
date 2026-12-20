@@ -34,9 +34,9 @@ func TestOnEventLifecycle(t *testing.T) {
 
 	var mu sync.Mutex
 	var events []string
-	record := func(action, key string) {
+	record := func(event Event) {
 		mu.Lock()
-		events = append(events, action+" "+key)
+		events = append(events, event.Action+" "+event.Key)
 		mu.Unlock()
 	}
 

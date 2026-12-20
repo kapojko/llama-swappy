@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"llama-swappy/internal/model"
 	"llama-swappy/internal/monitor"
 	"llama-swappy/internal/poweroff"
+	"llama-swappy/internal/state"
 	"llama-swappy/internal/version"
 )
 
@@ -33,6 +35,10 @@ const ModelsPath = "/v1/models"
 // UnloadPath is the control endpoint that unloads the currently loaded
 // model on demand (POST only), without stopping the proxy itself.
 const UnloadPath = "/llama-swappy/unload"
+
+// ReloadPath manually triggers the same configuration reload used by the
+// file watcher. It is available even when automatic reload is disabled.
+const ReloadPath = "/llama-swappy/reload"
 
 // ResetPath is the control endpoint that returns the idle poweroff
 // counter to the state it has just after an application start
@@ -72,16 +78,17 @@ var llamaNativeEndpoints = map[string]bool{
 // matching model (starting or swapping it as needed) and reverse
 // proxies the request to that model's llama-server.
 type Server struct {
-	cfg   *config.Config
+	store *state.Store
 	mgr   *model.Manager
 	log   *slog.Logger
-	infos map[string]inspect.Info
 	mon   *monitor.Monitor
 	po    *poweroff.Poweroff
 	// caps holds the per-model chat template reasoning-effort caps
 	// (probed after a load, cached across restarts); nil disables the
 	// caps fields in /llama-swappy/info.
 	caps *caps.Store
+	// reloadFunc invokes the application's serialized config reload path.
+	reloadFunc func() error
 }
 
 // New creates the proxy Server. infos holds the metadata parsed at
@@ -99,7 +106,13 @@ func New(cfg *config.Config, mgr *model.Manager, log *slog.Logger, infos map[str
 	if infos == nil {
 		infos = map[string]inspect.Info{}
 	}
-	return &Server{cfg: cfg, mgr: mgr, log: log, infos: infos, mon: mon, po: po, caps: capsStore}
+	store := mgr.State()
+	if store == nil {
+		store = state.New(cfg, infos)
+	} else {
+		store.SetInfos(infos)
+	}
+	return &Server{store: store, mgr: mgr, log: log, mon: mon, po: po, caps: capsStore}
 }
 
 type apiError struct {
@@ -144,6 +157,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.serveUnload(w)
 		return
+	case ReloadPath:
+		if r.Method != http.MethodPost {
+			s.writeError(w, http.StatusMethodNotAllowed, "use POST")
+			return
+		}
+		s.serveReload(w)
+		return
 	case ResetPath:
 		if r.Method != http.MethodPost {
 			s.writeError(w, http.StatusMethodNotAllowed, "use POST")
@@ -183,18 +203,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "invalid request: missing model field")
 		return
 	}
-	def, ok := s.cfg.Models[req.Model]
-	if !ok {
-		s.writeError(w, http.StatusNotFound, fmt.Sprintf("unknown model %q", req.Model))
-		return
-	}
-	if !def.IsEnabled() {
-		s.writeError(w, http.StatusForbidden, fmt.Sprintf("model %q is disabled", req.Model))
-		return
-	}
 	target, err := s.mgr.EnsureModel(req.Model)
 	if err != nil {
-		s.writeError(w, http.StatusServiceUnavailable, "model not available: "+err.Error())
+		switch {
+		case errors.Is(err, model.ErrModelNotFound):
+			s.writeError(w, http.StatusNotFound, fmt.Sprintf("unknown model %q", req.Model))
+		case errors.Is(err, model.ErrModelDisabled):
+			s.writeError(w, http.StatusForbidden, fmt.Sprintf("model %q is disabled", req.Model))
+		default:
+			s.writeError(w, http.StatusServiceUnavailable, "model not available: "+err.Error())
+		}
 		return
 	}
 	ru, err := url.Parse(target)
@@ -292,23 +310,39 @@ func modelInput(info inspect.Info) []string {
 // serveInfo answers GET InfoPath with the app version, the loaded model
 // (with its remaining idle time) and all configured models.
 func (s *Server) serveInfo(w http.ResponseWriter) {
-	resp := infoResponse{
-		Version: version.Version,
-		Models:  make([]modelInfo, 0, len(s.cfg.Models)),
+	snap := s.store.Get()
+	active, activeOK := s.mgr.ActiveInfo()
+	keySet := make(map[string]bool, len(snap.Config.Models)+1)
+	for key := range snap.Config.Models {
+		keySet[key] = true
 	}
-	keys := make([]string, 0, len(s.cfg.Models))
-	for k := range s.cfg.Models {
-		keys = append(keys, k)
+	if activeOK {
+		// Keep the active key visible with its old snapshot even when the
+		// new config removed or disabled it.
+		keySet[active.Key] = true
+	}
+	keys := make([]string, 0, len(keySet))
+	for key := range keySet {
+		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	resp := infoResponse{
+		Version: version.Version,
+		Models:  make([]modelInfo, 0, len(keys)),
+	}
 	for _, key := range keys {
-		def := s.cfg.Models[key]
-		mi := modelInfo{Key: key, Name: def.Name, Enabled: def.IsEnabled(), Input: modelInput(s.infos[key])}
-		mi.ContextSize = s.infos[key].ContextSize
-		mi.Slots = s.infos[key].Slots
-		mi.Reasoning = s.infos[key].Reasoning
-		mi.MaxTokens = inspect.MaxTokens(def.MaxTokens, s.infos[key])
-		mi.DefaultReasoningEffort = s.infos[key].DefaultReasoningEffort
+		def := snap.Config.Models[key]
+		info := snap.Infos[key]
+		if activeOK && active.Key == key {
+			def = active.Definition
+			info = active.Metadata
+		}
+		mi := modelInfo{Key: key, Name: def.Name, Enabled: def.IsEnabled(), Input: modelInput(info)}
+		mi.ContextSize = info.ContextSize
+		mi.Slots = info.Slots
+		mi.Reasoning = info.Reasoning
+		mi.MaxTokens = inspect.MaxTokens(def.MaxTokens, info)
+		mi.DefaultReasoningEffort = info.DefaultReasoningEffort
 		if s.caps != nil {
 			if c, ok := s.caps.Get(key, caps.CmdHash(def.Cmd)); ok {
 				mi.ReasoningEffortLevels = c.Levels
@@ -318,19 +352,19 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 		// Script-declared level lists take precedence over the
 		// probed caps: they are the owner's explicit statement
 		// (engines like Strata do not answer /props at all).
-		if l := s.infos[key].DeclaredReasoningEffortLevels; len(l) > 0 {
+		if l := info.DeclaredReasoningEffortLevels; len(l) > 0 {
 			mi.ReasoningEffortLevels = l
 		}
-		if r := s.infos[key].DeclaredReasoningEffortRejected; len(r) > 0 {
+		if r := info.DeclaredReasoningEffortRejected; len(r) > 0 {
 			mi.ReasoningEffortRejected = r
 		}
 		resp.Models = append(resp.Models, mi)
 	}
-	if key, remaining, ok := s.mgr.IdleInfo(); ok {
+	if activeOK {
 		resp.Current = &currentModel{
-			Key:             key,
-			Name:            s.cfg.Models[key].Name,
-			SecondsToUnload: int(remaining.Seconds()),
+			Key:             active.Key,
+			Name:            active.Definition.Name,
+			SecondsToUnload: int(active.Remaining.Seconds()),
 		}
 	}
 	if st := s.po.Status(); st.Enabled {
@@ -347,6 +381,33 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// SetReloadFunc installs the manual reload callback. The callback must
+// serialize concurrent watcher and HTTP reload requests.
+func (s *Server) SetReloadFunc(fn func() error) {
+	s.reloadFunc = fn
+}
+
+type reloadResponse struct {
+	Reloaded bool   `json:"reloaded"`
+	Error    string `json:"error,omitempty"`
+}
+
+func (s *Server) serveReload(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	if s.reloadFunc == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(reloadResponse{Reloaded: false, Error: "config reload is not available"})
+		return
+	}
+	if err := s.reloadFunc(); err != nil {
+		s.log.Warn("config reload rejected", "err", err)
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(reloadResponse{Reloaded: false, Error: err.Error()})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(reloadResponse{Reloaded: true})
 }
 
 // unloadResponse is the payload of POST UnloadPath: the key of the
@@ -417,7 +478,7 @@ func (s *Server) serveMonitor(w http.ResponseWriter) {
 	if s.mon == nil {
 		_ = json.NewEncoder(w).Encode(monitor.Status{
 			Enabled: false,
-			Reason: "monitoring is disabled in config",
+			Reason:  "monitoring is disabled in config",
 		})
 		return
 	}
@@ -436,10 +497,19 @@ type openAIModel struct {
 // (`enabled: false`) are hidden: listing a model the proxy would
 // refuse to load only invites 403s.
 func (s *Server) serveModels(w http.ResponseWriter) {
-	keys := make([]string, 0, len(s.cfg.Models))
-	for k, m := range s.cfg.Models {
-		if m.IsEnabled() {
-			keys = append(keys, k)
+	snap := s.store.Get()
+	active, activeOK := s.mgr.ActiveInfo()
+	definitions := make(map[string]config.Model, len(snap.Config.Models)+1)
+	for key, def := range snap.Config.Models {
+		definitions[key] = def
+	}
+	if activeOK {
+		definitions[active.Key] = active.Definition
+	}
+	keys := make([]string, 0, len(definitions))
+	for key, def := range definitions {
+		if def.IsEnabled() {
+			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys)

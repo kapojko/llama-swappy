@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"llama-swappy/internal/config"
+	"llama-swappy/internal/inspect"
+	"llama-swappy/internal/state"
 )
 
 // Starter spawns the process that runs a model.
@@ -42,6 +45,24 @@ const maxAutoRestarts = 5
 // maxBackoff caps the exponential growth of the auto-restart delay.
 const maxBackoff = 2 * time.Minute
 
+var (
+	// ErrModelNotFound identifies a request for a key absent from the
+	// current model map.
+	ErrModelNotFound = errors.New("model not found in config")
+	// ErrModelDisabled identifies a request for a disabled model.
+	ErrModelDisabled = errors.New("model is disabled in config")
+)
+
+// Event describes a model lifecycle transition. Definition, Metadata and
+// ProxyURL are the exact load-time snapshot associated with the event.
+type Event struct {
+	Action     string
+	Key        string
+	Definition config.Model
+	Metadata   inspect.Info
+	ProxyURL   string
+}
+
 // Options configures the Manager. Zero values fall back to sensible
 // defaults (TTL from config, 5m readiness timeout, 500ms polling, 10s
 // restart delay).
@@ -58,7 +79,7 @@ type Options struct {
 	// the manager's goroutines while its mutex is held, so a callback
 	// must not call back into the Manager (the monitor uses it to log
 	// model loads/unloads next to its hardware samples).
-	OnEvent func(action, key string)
+	OnEvent func(Event)
 }
 
 // Model lifecycle actions passed to Options.OnEvent.
@@ -78,13 +99,15 @@ type active struct {
 	proxyURL  string
 	startedAt time.Time
 	served    bool
+	def       config.Model
+	info      inspect.Info
 }
 
 // Manager owns the lifecycle of the single active model: starting,
 // readiness probing, idle unloading, crash detection, auto-restart and
 // stopping.
 type Manager struct {
-	cfg          *config.Config
+	store        *state.Store
 	log          *slog.Logger
 	out          io.Writer
 	starter      Starter
@@ -92,11 +115,11 @@ type Manager struct {
 	readyTimeout time.Duration
 	poll         time.Duration
 	restartDelay time.Duration
-	onEvent      func(action, key string)
+	onEvent      func(Event)
 
-	mu           sync.Mutex
-	cur          *active
-	lastActive   time.Time
+	mu         sync.Mutex
+	cur        *active
+	lastActive time.Time
 	// crashLoops counts consecutive starts (spawn errors, crashes,
 	// readiness failures) per model key that never served a request.
 	crashLoops   map[string]int
@@ -141,7 +164,7 @@ func New(cfg *config.Config, opts Options) *Manager {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
-		cfg:          cfg,
+		store:        state.New(cfg, nil),
 		log:          log,
 		out:          out,
 		starter:      starter,
@@ -166,8 +189,21 @@ func (m *Manager) EnsureModel(key string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cur != nil && m.cur.key == key {
+		// The active snapshot remains valid even if reload removed or
+		// disabled this key in the newest config.
 		m.lastActive = time.Now()
 		return m.cur.proxyURL, nil
+	}
+	// Reject an unknown/disabled requested model before stopping the
+	// current one. Use the same snapshot for validation and the start so a
+	// concurrent reload cannot mix the two decisions.
+	snap := m.store.Get()
+	def, ok := snap.Config.Models[key]
+	if !ok {
+		return "", fmt.Errorf("%w: %q", ErrModelNotFound, key)
+	}
+	if !def.IsEnabled() {
+		return "", fmt.Errorf("%w: %q", ErrModelDisabled, key)
 	}
 	if m.cur != nil {
 		m.log.Info("swapping out model", "model", m.cur.key, "in", key)
@@ -177,21 +213,30 @@ func (m *Manager) EnsureModel(key string) (string, error) {
 	// burned-out streak must not block a deliberate retry. Streaks of
 	// other models are tracked separately.
 	delete(m.crashLoops, key)
-	return m.startLocked(key)
+	return m.startLockedWithSnapshot(key, snap)
 }
 
 // startLocked spawns the model for key, waits for readiness and
 // registers it as the active model. The caller must hold m.mu.
 func (m *Manager) startLocked(key string) (string, error) {
-	def, ok := m.cfg.Models[key]
+	// Capture one snapshot for the whole start. A reload during readiness
+	// must not change the command or proxy URL of this process.
+	return m.startLockedWithSnapshot(key, m.store.Get())
+}
+
+// startLockedWithSnapshot starts key using one immutable config/metadata
+// snapshot. The caller must hold m.mu.
+func (m *Manager) startLockedWithSnapshot(key string, snap state.Snapshot) (string, error) {
+	cfg := snap.Config
+	def, ok := cfg.Models[key]
 	if !ok {
-		return "", fmt.Errorf("model %q not found in config", key)
+		return "", fmt.Errorf("%w: %q", ErrModelNotFound, key)
 	}
 	if !def.IsEnabled() {
-		return "", fmt.Errorf("model %q is disabled in config", key)
+		return "", fmt.Errorf("%w: %q", ErrModelDisabled, key)
 	}
-	port := strconv.Itoa(m.cfg.StartPort)
-	proxyURL := def.ProxyURL(m.cfg.StartPort)
+	port := strconv.Itoa(cfg.StartPort)
+	proxyURL := def.ProxyURL(cfg.StartPort)
 	cmd := strings.ReplaceAll(def.Cmd, config.PortPlaceholder, port)
 	m.log.Info("starting model", "model", key, "cmd", cmd)
 	h, err := m.starter.Start(cmd, m.out)
@@ -210,19 +255,20 @@ func (m *Manager) startLocked(key string) (string, error) {
 	// Any successful start cancels a pending crash restart, so a client
 	// request during the restart window wins and the timer no-ops.
 	m.cancelRestartTimerLocked()
-	a := &active{key: key, handle: h, proxyURL: proxyURL, startedAt: time.Now()}
+	a := &active{key: key, handle: h, proxyURL: proxyURL, startedAt: time.Now(), def: def, info: snap.Infos[key]}
 	m.cur = a
 	m.lastActive = time.Now()
 	m.log.Info("model ready", "model", key, "proxy", proxyURL)
-	m.emitEvent(EventLoaded, key)
+	m.emitEvent(EventLoaded, a)
 	go m.watch(a)
 	return proxyURL, nil
 }
 
-// emitEvent notifies the optional lifecycle listener.
-func (m *Manager) emitEvent(action, key string) {
+// emitEvent notifies the optional lifecycle listener with the active
+// model's load-time snapshot.
+func (m *Manager) emitEvent(action string, a *active) {
 	if m.onEvent != nil {
-		m.onEvent(action, key)
+		m.onEvent(Event{Action: action, Key: a.key, Definition: a.def, Metadata: a.info, ProxyURL: a.proxyURL})
 	}
 }
 
@@ -236,21 +282,49 @@ func (m *Manager) Current() string {
 	return m.cur.key
 }
 
-// IdleInfo reports the key of the loaded model and how much idle time
-// it has left before the monitor unloads it, or ok=false if no model
-// is loaded. The remaining time mirrors the monitor's clock: TTL minus
-// the time since the last completed response.
-func (m *Manager) IdleInfo() (key string, remaining time.Duration, ok bool) {
+// ActiveState is the load-time snapshot of the currently loaded model.
+type ActiveState struct {
+	Key        string
+	Definition config.Model
+	Metadata   inspect.Info
+	Remaining  time.Duration
+}
+
+// ActiveInfo returns the active model's snapshot and remaining idle time.
+func (m *Manager) ActiveInfo() (ActiveState, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cur == nil {
-		return "", 0, false
+		return ActiveState{}, false
 	}
 	rem := m.ttl - time.Since(m.lastActive)
 	if rem < 0 {
 		rem = 0
 	}
-	return m.cur.key, rem, true
+	return ActiveState{
+		Key:        m.cur.key,
+		Definition: m.cur.def,
+		Metadata:   m.cur.info,
+		Remaining:  rem,
+	}, true
+}
+
+// IdleInfo reports the key of the loaded model and how much idle time
+// it has left before the monitor unloads it, or ok=false if no model
+// is loaded. The remaining time mirrors the monitor's clock: TTL minus
+// the time since the last completed response.
+func (m *Manager) IdleInfo() (key string, remaining time.Duration, ok bool) {
+	active, ok := m.ActiveInfo()
+	if !ok {
+		return "", 0, false
+	}
+	return active.Key, active.Remaining, true
+}
+
+// State returns the shared configuration/metadata store. Reload code uses
+// it to publish a new model snapshot without mutating maps in place.
+func (m *Manager) State() *state.Store {
+	return m.store
 }
 
 // MarkServed reports that the model key produced a successful (2xx)
@@ -327,7 +401,7 @@ func (m *Manager) stopLocked() {
 	if err := stopErr(a.handle.Wait()); err != nil {
 		m.log.Warn("wait model failed", "model", key, "err", err)
 	}
-	m.emitEvent(EventUnloaded, key)
+	m.emitEvent(EventUnloaded, a)
 }
 
 // watch observes the model process. On an unexpected exit it clears the
@@ -344,7 +418,7 @@ func (m *Manager) watch(a *active) {
 	}
 	m.log.Error("model exited unexpectedly", "model", a.key, "uptime", time.Since(a.startedAt), "err", err)
 	m.cur = nil
-	m.emitEvent(EventUnloaded, a.key)
+	m.emitEvent(EventUnloaded, a)
 	if a.served {
 		delete(m.crashLoops, a.key)
 	}
