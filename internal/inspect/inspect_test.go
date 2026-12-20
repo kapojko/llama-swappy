@@ -264,10 +264,9 @@ func TestInspectParallelSlots(t *testing.T) {
 	if info.ContextSize != 36864 { // 147456 / 4
 		t.Errorf("ContextSize = %d, want 36864 (total divided by slots)", info.ContextSize)
 	}
-	// MaxTokens derivation must use the per-request context:
-	// min(32768, 36864/2) = 18432.
-	if got := MaxTokens(0, info); got != 18432 {
-		t.Errorf("MaxTokens = %d, want 18432", got)
+	// MaxTokens derivation must use the per-request context.
+	if got := MaxTokens(0, info); got != 36864 {
+		t.Errorf("MaxTokens = %d, want 36864", got)
 	}
 }
 
@@ -355,8 +354,8 @@ func TestMaxTokensResolution(t *testing.T) {
 	}{
 		{"explicit wins", 4096, Info{ContextSize: 131072}, 4096},
 		{"script max-tokens", 0, Info{ContextSize: 131072, MaxTokens: 16384}, 16384},
-		{"derived half of context", 0, Info{ContextSize: 40960}, 20480},
-		{"derived capped", 0, Info{ContextSize: 131072}, 32768},
+		{"derived from context", 0, Info{ContextSize: 40960}, 40960},
+		{"derived from large context", 0, Info{ContextSize: 131072}, 131072},
 		{"unknown context, nothing else", 0, Info{}, 0},
 		{"explicit with unknown context", 8192, Info{}, 8192},
 	}

@@ -22,7 +22,7 @@ type Model struct {
 	Proxy string `yaml:"proxy"`
 	// MaxTokens optionally overrides the per-response output token
 	// limit reported by /llama-swappy/info. Zero (the default) lets the
-	// app derive it from the run script / context size.
+	// app derive it from the run script or the per-request context size.
 	MaxTokens int `yaml:"maxTokens,omitempty"`
 	// LoadTimeout optionally overrides the readiness timeout for this
 	// model. It is a Go duration string (for example "10m"); empty uses

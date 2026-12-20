@@ -14,11 +14,6 @@ import (
 	"strings"
 )
 
-// defaultMaxTokens caps the derived per-response output token limit;
-// reasoning models need a generous budget, but it must stay far below
-// the context size.
-const defaultMaxTokens = 32768
-
 // Info holds metadata derived from a model's run script or command
 // line. The zero value means "unknown" for every field.
 type Info struct {
@@ -155,8 +150,11 @@ func effortFromTemplateKwargs(val string) string {
 
 // MaxTokens resolves the per-response output token limit for a model:
 // an explicit (config) value wins, then the script's --max-tokens, then
-// min(defaultMaxTokens, contextSize/2). It returns 0 when no value can
-// be derived (unknown context size and no explicit setting).
+// the per-request context size. The context is the ceiling: an empty
+// limit would be ambiguous for OpenAI clients, while the real
+// prompt/output split depends on the request's input and is left to the
+// client (Pi clamps it against the estimated input). It returns 0 when
+// no value can be derived (unknown context size and no explicit setting).
 func MaxTokens(explicit int, info Info) int {
 	if explicit > 0 {
 		return explicit
@@ -165,7 +163,7 @@ func MaxTokens(explicit int, info Info) int {
 		return info.MaxTokens
 	}
 	if info.ContextSize > 0 {
-		return min(defaultMaxTokens, info.ContextSize/2)
+		return info.ContextSize
 	}
 	return 0
 }

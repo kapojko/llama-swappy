@@ -182,8 +182,8 @@ models:
 	if bash["contextSize"] != float64(131072) {
 		t.Errorf("flow-fake.contextSize = %v, want 131072 (last uncommented -c)", bash["contextSize"])
 	}
-	if bash["maxTokens"] != float64(32768) { // min(32768, 131072/2)
-		t.Errorf("flow-fake.maxTokens = %v, want 32768", bash["maxTokens"])
+	if bash["maxTokens"] != float64(131072) { // per-request context
+		t.Errorf("flow-fake.maxTokens = %v, want 131072", bash["maxTokens"])
 	}
 	if bash["reasoning"] != true {
 		t.Errorf("flow-fake.reasoning = %v, want true", bash["reasoning"])

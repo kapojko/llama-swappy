@@ -450,8 +450,8 @@ func TestInfoEndpointNoModelLoaded(t *testing.T) {
 	if m1["slots"] != float64(4) {
 		t.Errorf("m1.slots = %v, want 4", m1["slots"])
 	}
-	if m1["maxTokens"] != float64(18432) { // min(32768, 36864/2)
-		t.Errorf("m1.maxTokens = %v, want 18432", m1["maxTokens"])
+	if m1["maxTokens"] != float64(36864) { // per-request context
+		t.Errorf("m1.maxTokens = %v, want 36864", m1["maxTokens"])
 	}
 	if m1["reasoning"] != true {
 		t.Errorf("m1.reasoning = %v, want true", m1["reasoning"])

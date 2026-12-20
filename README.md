@@ -66,7 +66,7 @@ GET /llama-swappy/info
       "enabled": true,
       "contextSize": 262144,
       "slots": 1,
-      "maxTokens": 32768,
+      "maxTokens": 262144,
       "reasoning": true,
       "input": ["text", "image"],
       "defaultReasoningEffort": "high",
@@ -94,7 +94,9 @@ GET /llama-swappy/info
   `--chat-template-kwargs {"reasoning_effort": "..."}` (the effort
   level the server uses when a client does not request one), and
   `maxTokens` from an optional per-model `maxTokens` config value, else
-  the script's `--max-tokens`, else `min(32768, contextSize/2)`.
+  the script's `--max-tokens`, else `contextSize` (the whole per-request
+  context; how much of it a response may use is left to the client,
+  which reserves room for the prompt).
   Because llama-server divides the total `-c` value equally among the
   parallel slots, `contextSize` is the per-request context (total
   divided by `slots`); without `-np` llama-server's own default applies

@@ -271,7 +271,9 @@ omitted when the flag is absent; llama-server's own default applies —
 a single slot on older builds, auto on newer ones),
 `reasoning` (`--reasoning on|off`, bare flag = on), `maxTokens`
 (explicit per-model `maxTokens` config > script `--max-tokens` >
-`min(32768, contextSize/2)`), and `defaultReasoningEffort`
+`contextSize`, the per-request context — no fixed output cap, leaving
+how much of the remaining context a response may use to the client),
+and `defaultReasoningEffort`
 (`--reasoning-effort LEVEL` or `--chat-template-kwargs
 {"reasoning_effort": "..."}`, the last uncommented occurrence wins;
 `default` and unknown values are ignored, so only real levels
