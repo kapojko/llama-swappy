@@ -403,16 +403,25 @@ models:
     name: "Qwen3.8-27B"
     cmd: env PORT=${PORT} /home/yury/run_qwen3.8_27b.sh
     proxy: http://127.0.0.1:${PORT}
+    # Optional readiness timeout for this model (default: 5m)
+    loadTimeout: 10m
     # enabled: false   # optional; keeps the model configured but never
                       # loadable (requests get 403, /v1/models hides it)
 ```
 
 `globalTTL`, `startPort`, `models` (with per-model `name`, `cmd`,
-`proxy` and optional `maxTokens` and `enabled`), the optional `reload`,
-`monitor`, `poweroff` and `backup` sections are supported. Automatic reload
+`proxy` and optional `loadTimeout`, `maxTokens` and `enabled`), the optional
+`reload`, `monitor`, `poweroff` and `backup` sections are supported. Automatic reload
 is enabled by default; set `reload.enabled: false` to disable file watching.
 The manual `POST /llama-swappy/reload` endpoint remains available either way.
 `${PORT}` in `proxy` is always replaced with `startPort` — the single active model always uses that port.
+
+`loadTimeout` is an optional per-model Go duration string (for example
+`30s`, `10m`, or `1h`). It controls how long llama-swappy waits for that
+model's `/health` endpoint to become ready; omitted values retain the
+5-minute default. The value must be greater than zero. It applies to each
+start and automatic retry, and reload changes affect the next start while
+an already-loaded model keeps its load-time snapshot.
 
 A model's `enabled` key is optional and defaults to `true`: an omitted
 key (or `enabled: true`) means the model is usable, while
@@ -547,7 +556,8 @@ take precedence over the probed caps (see above); see
 
 - **Start**: on a request for a model that is not loaded, the current model
   (if any) is stopped, the new model's `cmd` is spawned, and the app polls
-  `<proxy>/health` until it is ready (timeout: 5 minutes). If the process
+  `<proxy>/health` until it is ready (timeout: the model's `loadTimeout`,
+  defaulting to 5 minutes). If the process
   exits during the wait (e.g. it failed to load), the start fails
   immediately instead of burning the timeout; the request gets a 503, and
   the start is scheduled for an automatic retry (see below). A request
@@ -557,7 +567,8 @@ take precedence over the probed caps (see above); see
   config file. Valid model changes are applied without restarting the proxy;
   invalid files are ignored with a warning. An already-loaded model keeps its
   load-time YAML and parsed-script snapshot until it unloads, then the next
-  start uses the new definition. `globalTTL`, `startPort`, `monitor`,
+  start uses the new definition. Per-model `loadTimeout` changes apply to
+  the next start and automatic retries. `globalTTL`, `startPort`, `monitor`,
   `poweroff`, `backup`, and `reload.enabled` changes require restart.
   `POST /llama-swappy/reload` invokes the same reload manually.
 - **Proxy**: the request is reverse-proxied to the model's `proxy` URL and

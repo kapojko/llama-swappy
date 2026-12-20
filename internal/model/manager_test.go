@@ -27,6 +27,7 @@ import (
 // if it is set, to simulate e.g. a real signal-terminated exit.
 type fakeHandle struct {
 	mu        sync.Mutex
+	killMu    sync.Mutex
 	killed    bool
 	exitErr   error
 	done      chan error
@@ -36,13 +37,13 @@ type fakeHandle struct {
 	reaped    bool
 }
 
-// Kill signals a clean exit first (without the lock, since Wait may be
-// blocked on the channel while holding it), then records the kill.
+// Kill signals a clean exit first (without waiting for Wait's mutex), then
+// records the kill under its own lock so observers do not block on Wait.
 func (h *fakeHandle) Kill() error {
 	h.signalExit(h.exitErr)
-	h.mu.Lock()
+	h.killMu.Lock()
 	h.killed = true
-	h.mu.Unlock()
+	h.killMu.Unlock()
 	return nil
 }
 
@@ -74,8 +75,8 @@ func (h *fakeHandle) Wait() error {
 }
 
 func (h *fakeHandle) wasKilled() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.killMu.Lock()
+	defer h.killMu.Unlock()
 	return h.killed
 }
 
@@ -803,5 +804,3 @@ func TestMarkServedOtherModel(t *testing.T) {
 		t.Fatal("MarkServed for another model must not refresh the idle TTL")
 	}
 }
-
-

@@ -23,7 +23,8 @@ model.Manager           internal/model/manager.go
    │  a. if key already loaded and running -> return proxy URL
    │  b. else stop current model, spawn new one
    │  c. poll <proxy>/health until ready (process exit => fail fast;
-   │     timeout => error; both schedule a backoff auto-retry)
+   │     per-model loadTimeout or the 5m default expires => error;
+   │     both schedule a backoff auto-retry)
    │  d. record lastActive
    ▼
 llama-server (spawned process, stdout/stderr -> app stdout)
@@ -166,9 +167,9 @@ machine/WSL VM goes down (on WSL2 the Windows host is unaffected).
   during the readiness wait — e.g. a llama-server that cannot allocate
   GPU memory because the driver has not finished releasing the previous
   model. The readiness wait selects on the handle's `Done` channel, so an
-  exited process fails the start in ~1s instead of burning the whole 5min
-  readiness timeout. Both failure kinds go through `failStartLocked`,
-  which schedules the same auto-restart as a crash: the client still gets
+  exited process fails the start in ~1s instead of burning the configured
+  readiness timeout (per-model `loadTimeout`, default 5m). Both failure
+  kinds go through `failStartLocked`, which schedules the same auto-restart as a crash: the client still gets
   its immediate error (503 via the proxy), but the swap self-heals once
   the transient cause (e.g. a GPU driver slowly releasing memory) is
   gone — without waiting for the client to retry.
@@ -486,8 +487,8 @@ YAML with six top-level keys (see `example/llama-swap-config.yaml`):
   `globalTTL`, `startPort`, `monitor`, `poweroff`, `backup`, and this
   section's setting require restart. `POST /llama-swappy/reload` is the
   manual equivalent of a file event.
-- `models` — map of model key -> `{name, cmd, proxy, maxTokens?,
-  enabled?}`. `enabled?` is a `*bool`: an omitted key counts as
+- `models` — map of model key -> `{name, cmd, proxy, loadTimeout?,
+  maxTokens?, enabled?}`. `enabled?` is a `*bool`: an omitted key counts as
   enabled, `enabled: false` keeps the model configured but never
   loadable — the proxy rejects requests naming it with 403 (the
   manager's start path refuses it as a second line of defense),
@@ -495,6 +496,11 @@ YAML with six top-level keys (see `example/llama-swap-config.yaml`):
   `models` array with `"enabled": false`. Its run script is still
   parsed at startup/reload (metadata) and still backed up. A config whose
   models are all disabled is valid: the app starts and loads nothing.
+  `loadTimeout?` is an optional Go duration string (for example `10m`)
+  controlling that model's `/health` readiness wait. It must be > 0;
+  omitted values use the manager fallback, normally 5 minutes. A per-model
+  value takes precedence over `Options.ReadyTimeout`, which remains the
+  fallback for models without an override.
 - `monitor` — optional `{enabled, logDir?, interval?, retentionDays?}`
   hardware monitoring section (see above)
 - `poweroff` — optional `{enabled, idleSeconds, command?}` idle poweroff
@@ -515,9 +521,11 @@ read, YAML, or validation errors without changing the last good snapshot.
 
 Only the `models` map is taken from the new file. The runtime copy retains
 the startup TTL, port, monitor, poweroff, backup, and reload settings, and
-logs a warning for ignored changes. New model metadata is inspected with the
-startup `startPort` and published together with the model map through the
-immutable `internal/state` store.
+logs a warning for ignored changes. Per-model `loadTimeout` changes are
+part of the model update and apply to the next start and automatic retries;
+an active model retains its load-time snapshot until unload. New model
+metadata is inspected with the startup `startPort` and published together
+with the model map through the immutable `internal/state` store.
 
 Each active model retains its YAML definition, parsed `inspect.Info`, and
 proxy URL from its start. Routing, `/info`, `/v1/models`, and the caps probe

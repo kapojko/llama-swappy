@@ -31,6 +31,10 @@ type Handle interface {
 	Done() <-chan struct{}
 }
 
+// defaultReadyTimeout is the readiness timeout used when a model does
+// not configure its own loadTimeout.
+const defaultReadyTimeout = 5 * time.Minute
+
 // defaultRestartDelay is how long the manager waits after an unexpected
 // model exit before auto-restarting the model.
 const defaultRestartDelay = 10 * time.Second
@@ -64,13 +68,15 @@ type Event struct {
 }
 
 // Options configures the Manager. Zero values fall back to sensible
-// defaults (TTL from config, 5m readiness timeout, 500ms polling, 10s
-// restart delay).
+// defaults (TTL from config, per-model loadTimeout or a 5m readiness
+// timeout, 500ms polling, 10s restart delay).
 type Options struct {
-	Logger       *slog.Logger
-	Out          io.Writer
-	Starter      Starter
-	TTL          time.Duration
+	Logger  *slog.Logger
+	Out     io.Writer
+	Starter Starter
+	TTL     time.Duration
+	// ReadyTimeout is the fallback for models without a loadTimeout.
+	// Zero uses the default of 5 minutes.
 	ReadyTimeout time.Duration
 	PollInterval time.Duration
 	RestartDelay time.Duration
@@ -152,7 +158,7 @@ func New(cfg *config.Config, opts Options) *Manager {
 	}
 	ready := opts.ReadyTimeout
 	if ready <= 0 {
-		ready = 5 * time.Minute
+		ready = defaultReadyTimeout
 	}
 	poll := opts.PollInterval
 	if poll <= 0 {
@@ -224,6 +230,15 @@ func (m *Manager) startLocked(key string) (string, error) {
 	return m.startLockedWithSnapshot(key, m.store.Get())
 }
 
+// readyTimeoutFor returns the readiness timeout for def. A model's
+// loadTimeout takes precedence over the manager's fallback timeout.
+func (m *Manager) readyTimeoutFor(def config.Model) (time.Duration, error) {
+	if def.LoadTimeout == "" {
+		return m.readyTimeout, nil
+	}
+	return def.LoadTimeoutDuration()
+}
+
 // startLockedWithSnapshot starts key using one immutable config/metadata
 // snapshot. The caller must hold m.mu.
 func (m *Manager) startLockedWithSnapshot(key string, snap state.Snapshot) (string, error) {
@@ -235,6 +250,10 @@ func (m *Manager) startLockedWithSnapshot(key string, snap state.Snapshot) (stri
 	if !def.IsEnabled() {
 		return "", fmt.Errorf("%w: %q", ErrModelDisabled, key)
 	}
+	readyTimeout, err := m.readyTimeoutFor(def)
+	if err != nil {
+		return "", fmt.Errorf("model %q: %w", key, err)
+	}
 	port := strconv.Itoa(cfg.StartPort)
 	proxyURL := def.ProxyURL(cfg.StartPort)
 	cmd := strings.ReplaceAll(def.Cmd, config.PortPlaceholder, port)
@@ -245,7 +264,7 @@ func (m *Manager) startLockedWithSnapshot(key string, snap state.Snapshot) (stri
 		m.failStartLocked(key, err)
 		return "", fmt.Errorf("start model %q: %w", key, err)
 	}
-	if err := m.waitReady(proxyURL, h); err != nil {
+	if err := m.waitReadyWithTimeout(proxyURL, h, readyTimeout); err != nil {
 		_ = h.Kill()
 		_ = h.Wait()
 		m.log.Error("model not ready, unloaded", "model", key, "err", err)
@@ -479,20 +498,45 @@ func (m *Manager) cancelRestartTimerLocked() {
 	}
 }
 
-// waitReady polls proxyURL + "/health" until it answers 2xx/3xx, the
-// process exits (fail fast: a crashed load must not burn the whole
-// readiness timeout), or the readiness timeout expires.
+// waitReady polls proxyURL + "/health" using the manager's fallback
+// readiness timeout.
 func (m *Manager) waitReady(proxyURL string, h Handle) error {
-	client := &http.Client{Timeout: 2 * time.Second}
+	return m.waitReadyWithTimeout(proxyURL, h, m.readyTimeout)
+}
+
+// waitReadyWithTimeout polls proxyURL + "/health" until it answers 2xx/3xx,
+// the process exits (fail fast: a crashed load must not burn the whole
+// readiness timeout), or the supplied readiness timeout expires.
+func (m *Manager) waitReadyWithTimeout(proxyURL string, h Handle, timeout time.Duration) error {
 	url := strings.TrimRight(proxyURL, "/") + "/health"
-	deadline := time.Now().Add(m.readyTimeout)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(timeout)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		// Bound each HTTP request by both the usual 2s probe timeout and
+		// the remaining readiness deadline, so short loadTimeout values
+		// are honored even when a health endpoint hangs.
+		requestTimeout := 2 * time.Second
+		if remaining < requestTimeout {
+			requestTimeout = remaining
+		}
+		client := &http.Client{Timeout: requestTimeout}
 		resp, err := client.Get(url)
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return nil
 			}
+		}
+		remaining = time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		sleep := m.poll
+		if sleep > remaining {
+			sleep = remaining
 		}
 		select {
 		case <-m.ctx.Done():
@@ -502,7 +546,7 @@ func (m *Manager) waitReady(proxyURL string, h Handle) error {
 				return fmt.Errorf("model process exited before becoming ready: %w", werr)
 			}
 			return fmt.Errorf("model process exited before becoming ready")
-		case <-time.After(m.poll):
+		case <-time.After(sleep):
 		}
 	}
 	return fmt.Errorf("timed out waiting for %s to become ready", url)

@@ -24,6 +24,10 @@ type Model struct {
 	// limit reported by /llama-swappy/info. Zero (the default) lets the
 	// app derive it from the run script / context size.
 	MaxTokens int `yaml:"maxTokens,omitempty"`
+	// LoadTimeout optionally overrides the readiness timeout for this
+	// model. It is a Go duration string (for example "10m"); empty uses
+	// the manager's default of 5 minutes.
+	LoadTimeout string `yaml:"loadTimeout,omitempty"`
 	// Enabled is the optional per-model switch. An omitted key (nil)
 	// counts as enabled; an explicit `enabled: false` keeps the model
 	// in the config but never lets it load: requests for it are
@@ -34,6 +38,22 @@ type Model struct {
 // IsEnabled reports whether the model may be loaded: an omitted
 // `enabled` key counts as enabled.
 func (m Model) IsEnabled() bool { return m.Enabled == nil || *m.Enabled }
+
+// LoadTimeoutDuration parses the optional per-model readiness timeout.
+// An empty value returns 0, meaning that no override is configured.
+func (m Model) LoadTimeoutDuration() (time.Duration, error) {
+	if m.LoadTimeout == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(m.LoadTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("loadTimeout must be a duration like 10m, got %q: %w", m.LoadTimeout, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("loadTimeout must be > 0, got %s", d)
+	}
+	return d, nil
+}
 
 // MonitorConfig is the optional hardware monitoring section (the
 // `monitor` key). It is fully opt-in: when it is absent or Enabled is
@@ -162,6 +182,9 @@ func (c *Config) Validate() error {
 		}
 		if m.MaxTokens < 0 {
 			return fmt.Errorf("model %q: maxTokens must be >= 0, got %d", key, m.MaxTokens)
+		}
+		if _, err := m.LoadTimeoutDuration(); err != nil {
+			return fmt.Errorf("model %q: %w", key, err)
 		}
 	}
 	if err := c.validateMonitor(); err != nil {

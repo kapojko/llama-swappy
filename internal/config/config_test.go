@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const validYAML = `
@@ -82,6 +83,9 @@ func TestValidate(t *testing.T) {
 		{"empty cmd", func(c *Config) { m := c.Models["m1"]; m.Cmd = "   "; c.Models["m1"] = m }, "cmd is required"},
 		{"proxy without placeholder", func(c *Config) { m := c.Models["m1"]; m.Proxy = "http://127.0.0.1:12390"; c.Models["m1"] = m }, "proxy must contain"},
 		{"negative maxTokens", func(c *Config) { m := c.Models["m1"]; m.MaxTokens = -1; c.Models["m1"] = m }, "maxTokens"},
+		{"invalid loadTimeout", func(c *Config) { m := c.Models["m1"]; m.LoadTimeout = "soon"; c.Models["m1"] = m }, "loadTimeout"},
+		{"zero loadTimeout", func(c *Config) { m := c.Models["m1"]; m.LoadTimeout = "0s"; c.Models["m1"] = m }, "loadTimeout"},
+		{"negative loadTimeout", func(c *Config) { m := c.Models["m1"]; m.LoadTimeout = "-1s"; c.Models["m1"] = m }, "loadTimeout"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,6 +119,9 @@ func TestLoadExampleFile(t *testing.T) {
 		if _, ok := c.Models[key]; !ok {
 			t.Errorf("expected model key %s", key)
 		}
+	}
+	if got := c.Models["daisyrose-27b"].LoadTimeout; got != "10m" {
+		t.Errorf("example daisyrose-27b LoadTimeout = %q, want 10m", got)
 	}
 }
 
@@ -327,9 +334,9 @@ func TestModelIsEnabled(t *testing.T) {
 		e    *bool
 		want bool
 	}{
-		{nil, true},   // key omitted -> enabled
-		{&tr, true},   // explicit enabled: true
-		{&f, false},   // explicit enabled: false
+		{nil, true}, // key omitted -> enabled
+		{&tr, true}, // explicit enabled: true
+		{&f, false}, // explicit enabled: false
 	}
 	for _, tc := range cases {
 		m := Model{Enabled: tc.e}
@@ -351,5 +358,27 @@ func TestLoadMaxTokensOverride(t *testing.T) {
 	}
 	if c.Models["m2"].MaxTokens != 0 {
 		t.Errorf("m2.MaxTokens = %d, want 0 (unset)", c.Models["m2"].MaxTokens)
+	}
+}
+
+func TestLoadLoadTimeoutOverride(t *testing.T) {
+	yaml := strings.Replace(validYAML, "    proxy: http://127.0.0.1:${PORT}\n  m2:",
+		"    proxy: http://127.0.0.1:${PORT}\n    loadTimeout: 10m\n  m2:", 1)
+	c, err := Load(writeConfig(t, yaml))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := c.Models["m1"].LoadTimeout; got != "10m" {
+		t.Errorf("m1.LoadTimeout = %q, want 10m", got)
+	}
+	d, err := c.Models["m1"].LoadTimeoutDuration()
+	if err != nil {
+		t.Fatalf("LoadTimeoutDuration: %v", err)
+	}
+	if d != 10*time.Minute {
+		t.Errorf("m1 load timeout = %s, want 10m", d)
+	}
+	if got := c.Models["m2"].LoadTimeout; got != "" {
+		t.Errorf("m2.LoadTimeout = %q, want empty (unset)", got)
 	}
 }
