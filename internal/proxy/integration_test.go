@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +49,25 @@ $args = @(
 )
 & llama-server @args
 `
+
+// synchronizedBuffer allows os/exec output-copy goroutines and the test
+// goroutine to access the captured output concurrently.
+type synchronizedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *synchronizedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *synchronizedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // TestInfoEndpointFlow builds the app and a fake llama-server, writes
 // run-script fixtures, starts the app and verifies both info endpoints
@@ -107,7 +127,7 @@ models:
 		t.Fatalf("write config: %v", err)
 	}
 
-	var appOut bytes.Buffer
+	var appOut synchronizedBuffer
 	pc := exec.Command(appBin, "--config", cfgPath, "--listen", "127.0.0.1:"+listenPort)
 	pc.Stdout = &appOut
 	pc.Stderr = &appOut
