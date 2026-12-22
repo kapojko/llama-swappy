@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const validYAML = `
@@ -106,22 +108,67 @@ func TestValidate(t *testing.T) {
 }
 
 func TestLoadExampleFile(t *testing.T) {
-	// The shipped example config must load and validate.
-	c, err := Load(filepath.Join("..", "..", "example", "llama-swap-config.yaml"))
+	// The shipped example configs (one directory per machine) must
+	// parse and carry a sane model set. They are decoded as YAML only:
+	// Load would reject the machine-specific absolute paths (Linux
+	// log dirs on a Windows machine, and vice versa), which is expected
+	// for configs designed for the host machine they came from.
+	exampleRoot := filepath.Join("..", "..", "example")
+	machines, err := os.ReadDir(exampleRoot)
 	if err != nil {
-		t.Fatalf("Load example: %v", err)
+		t.Fatalf("read example dir: %v", err)
 	}
-	want := []string{"daisyrose-27b", "qwen4-35b-a3b"}
-	if len(c.Models) < len(want) {
-		t.Fatalf("len(Models) = %d, want at least %d", len(c.Models), len(want))
+	if len(machines) == 0 {
+		t.Fatal("example/ holds no machine directories")
 	}
-	for _, key := range want {
-		if _, ok := c.Models[key]; !ok {
-			t.Errorf("expected model key %s", key)
+	totalModels := 0
+	for _, md := range machines {
+		if !md.IsDir() {
+			continue
+		}
+		machine := md.Name()
+		data, err := os.ReadFile(filepath.Join(exampleRoot, machine, "llama-swap-config.yaml"))
+		if err != nil {
+			t.Errorf("machine %s: read config: %v", machine, err)
+			continue
+		}
+		var cfg struct {
+			GlobalTTL int `yaml:"globalTTL"`
+			StartPort int `yaml:"startPort"`
+			Models    map[string]struct {
+				Name  string `yaml:"name"`
+				Cmd   string `yaml:"cmd"`
+				Proxy string `yaml:"proxy"`
+			} `yaml:"models"`
+		}
+		if err := yaml.Unmarshal(data, &cfg); err != nil {
+			t.Errorf("machine %s: parse config: %v", machine, err)
+			continue
+		}
+		if cfg.GlobalTTL <= 0 {
+			t.Errorf("machine %s: globalTTL = %d, want > 0", machine, cfg.GlobalTTL)
+		}
+		if cfg.StartPort <= 0 {
+			t.Errorf("machine %s: startPort = %d, want > 0", machine, cfg.StartPort)
+		}
+		if len(cfg.Models) == 0 {
+			t.Errorf("machine %s: config has no models", machine)
+		}
+		totalModels += len(cfg.Models)
+		for key, m := range cfg.Models {
+			if m.Name == "" {
+				t.Errorf("machine %s model %s: name is empty", machine, key)
+			}
+			if m.Cmd == "" {
+				t.Errorf("machine %s model %s: cmd is empty", machine, key)
+			}
+			if m.Proxy == "" {
+				t.Errorf("machine %s model %s: proxy is empty", machine, key)
+			}
 		}
 	}
-	if got := c.Models["daisyrose-27b"].LoadTimeout; got != "10m" {
-		t.Errorf("example daisyrose-27b LoadTimeout = %q, want 10m", got)
+	if totalModels < 16 {
+		t.Errorf("example/ holds %d models total, want at least 16 (three machine configs)", totalModels)
 	}
 }
 

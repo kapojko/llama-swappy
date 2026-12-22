@@ -20,7 +20,7 @@ CLI utility that runs llama.cpp server proxying OpenAI API for different models,
 - internal/proxy — OpenAI request listener + reverse proxy + info endpoints
 - internal/version — application version constant
 - internal/testutil — integration test helpers (fake server build, free port)
-- example/llama-swap-config.yaml — example config
+- example/<machine>/ — per-machine examples (config + run scripts): ykapoyko-srv_linux, YKAPOYKO-WS_windows, DESKTOP-7BKBA4E_windows
 - README.md — usage documentation
 
 ## Build, Test & Run

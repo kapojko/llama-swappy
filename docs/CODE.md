@@ -117,7 +117,7 @@ machine/WSL VM goes down (on WSL2 the Windows host is unaffected).
   wrapper that takes the port as a parameter:
   `powershell -NoProfile -ExecutionPolicy Bypass -File <script>.ps1 -Port ${PORT}`;
   the script declares `param([int]$Port)` (see README and
-  `example/run_qwen3.8-27b.ps1`). On Unix the same shape is a bash script
+  a `run_*.ps1` in `example/YKAPOYKO-WS_windows/`). On Unix the same shape is a bash script
   that takes the port either from `${PORT}` or as its first positional
   argument, and whose **last line is `exec "$SERVER_BIN" ...`**: `exec`
   replaces the shell, so the server is the process llama-swappy spawned,
@@ -215,7 +215,9 @@ endpoints itself (never proxied to a model; any wrong method gets 405):
   / `reasoningEffortRejected` (the lists the run script declares via
   the `--llama-swappy-reasoning-effort-{levels,rejected}` pseudo-flags
   win; otherwise the lists probed from the engine and cached — see
-  Reasoning-effort caps below). Intended for
+  Reasoning-effort caps below) and `modelFile` (the file name of the
+  weights file, from the first `-m` / `--model` occurrence; omitted when
+  absent or unresolvable). Intended for
   clients such as the pi agent to configure models automatically.
 - `GET /v1/models` — the standard OpenAI model list, so generic
   OpenAI clients can discover the enabled model keys (models
@@ -277,7 +279,20 @@ and `defaultReasoningEffort`
 (`--reasoning-effort LEVEL` or `--chat-template-kwargs
 {"reasoning_effort": "..."}`, the last uncommented occurrence wins;
 `default` and unknown values are ignored, so only real levels
-`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` are reported). `input` is derived from the image reader:
+`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` are reported),
+and `modelFile` (the first `-m` / `--model` occurrence wins — unlike
+every other flag, which is last-wins, in either form). The value is resolved through the
+script's literal variable assignments (bash `VAR="..."` / `export
+VAR=value` / `VAR='...'`; PowerShell `$VAR = '...'`, double-quoted
+strings included), recursively (`VAR="$OTHER/sub/file.gguf"`), up to a
+depth cap; command substitution, command-position references and
+unknown variables stay literal. Only the file name is reported (the
+part after the last `/` or `\`, regardless of separator direction),
+and only when the resolved value contains no unresolved `$`
+placeholder — so a weights file declared as `$MODEL_PATH` with the
+assignment missing yields no `modelFile`. `modelFile` is omitted when
+the script declares no `-m`/`--model` or the resolved value is empty
+or unresolvable. `input` is derived from the image reader:
 `-mm`/`--mmproj` (llama-server with an mmproj file) or `--vision`
 (Strata, also accepting a device name or on/off) add `"image"` to
 `["text"]`. Because llama-server divides the total
@@ -293,7 +308,9 @@ metadata for runners that hide the real flags in their own config: bash
 `:` no-op arguments (`: -c 115000 -np 1`) and a PowerShell stub function
 (`llama-swappy-metadata -c 115000 -np 1`, defined as `function
 llama-swappy-metadata {}`) are both parsed as plain flags. Hint values
-must be literal numbers. A hint line can also declare an image reader
+must be literal values (numbers, the `--vision` flag, or a model file
+path — the latter is resolved through the script's literal variable
+assignments). A hint line can also declare an image reader
 (`--vision` for Strata, `-mm`/`--mmproj` for llama-server) when the
 real flag lives in the runner's own config file, and the thinking-mode
 lists via the `--llama-swappy-reasoning-effort-levels LEVEL[,LEVEL...]`
@@ -479,7 +496,8 @@ event wiring) is covered by hermetic unit tests.
 
 ## Config
 
-YAML with six top-level keys (see `example/llama-swap-config.yaml`):
+YAML with six top-level keys (see the per-machine configs in
+`example/<machine>/llama-swap-config.yaml`):
 
 - `globalTTL` — idle seconds before unload
 - `startPort` — single port reused by whichever model is active; `${PORT}`

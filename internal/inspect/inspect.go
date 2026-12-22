@@ -17,6 +17,17 @@ import (
 // Info holds metadata derived from a model's run script or command
 // line. The zero value means "unknown" for every field.
 type Info struct {
+	// ModelFile is the file name (without a path) of the model's
+	// weights file, from the first -m / --model occurrence in the
+	// script (resolved through simple parameter substitution — see
+	// collectAssignments and substitute). Empty when the script
+	// declares no weights file or the value cannot be resolved.
+	ModelFile string
+	// modelFileSeen records whether a -m / --model occurrence has
+	// been consumed (the first one wins, like the task specifies;
+	// other flags use last-wins). The unexported field keeps the
+	// "first wins" state out of the serialized Info.
+	modelFileSeen bool
 	// ContextSize is the per-request context size: the llama-server
 	// total context (-c / --ctx-size) divided by the number of
 	// parallel slots (-np / --parallel), because llama-server splits
@@ -80,6 +91,143 @@ func normalizeLevels(vals []string) []string {
 		}
 	}
 	return out
+}
+
+// isVarName reports whether s is a simple script variable name: an
+// optional leading '$' (PowerShell) followed by a letter, underscore
+// or digit (not a digit first), e.g. "MODEL_PATH", "$modelPath".
+func isVarName(s string) bool {
+	if strings.HasPrefix(s, "$") {
+		s = s[1:]
+	}
+	if len(s) == 0 {
+		return false
+	}
+	for i, r := range s {
+		if i == 0 {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_') {
+				return false
+			}
+			continue
+		}
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeVarName strips the leading '$' that PowerShell uses on
+// variable names, so "$modelPath" and the bare bash name "modelPath"
+// key the same map.
+func normalizeVarName(s string) string {
+	return strings.TrimPrefix(s, "$")
+}
+
+// collectAssignments scans a run script for simple single-line variable
+// assignments and returns their literal values. Both spellings work:
+// bash VAR="value" / VAR='value' / VAR=value / export VAR=value (the
+// token is then "VAR=value") and PowerShell $VAR = 'value' / $VAR = "value"
+// (the tokenizer yields "$VAR", "=", "value" as three tokens). Only
+// literal values are recorded — $VAR references inside another value
+// are kept as-is and resolved later by substitute (recursively), so
+// MODEL_PATH="$MDIR/sub/file.gguf" with MDIR=... resolves correctly.
+// Lines starting with '#' are ignored, as are the parts of a line after
+// a '#'; later assignments win, matching how the flags work.
+func collectAssignments(text string) map[string]string {
+	vars := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		line = strings.TrimLeft(line, " \t")
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		tokens := tokensBeforeComment(line)
+		for i := 0; i < len(tokens); i++ {
+			tok := tokens[i]
+			// Bash form: "VAR=value" (quotes already stripped by the
+			// tokenizer). The first '=' splits name and value; anything
+			// that does not look like an assignment is skipped.
+			if j := strings.IndexByte(tok, '='); j > 0 {
+				name := normalizeVarName(tok[:j])
+				if isVarName(name) {
+					vars[name] = tok[j+1:]
+					continue
+				}
+			}
+			// PowerShell form: "$name" "=" "value" as three tokens.
+			if tok == "=" && i > 0 && i+1 < len(tokens) && isVarName(tokens[i-1]) {
+				vars[normalizeVarName(tokens[i-1])] = tokens[i+1]
+			}
+		}
+	}
+	return vars
+}
+
+// substitute expands $VAR and ${VAR} placeholders in value using the
+// assignments recorded by collectAssignments. The substitution is
+// recursive (a value may itself reference other variables, e.g.
+// MODEL_PATH="$MDIR/..."), depth-limited so a cyclic assignment can
+// never loop forever. Unknown variables and malformed placeholders
+// (e.g. ${VAR:-default}) are left as-is.
+func substitute(value string, vars map[string]string, depth int) string {
+	if depth > 16 {
+		return value
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for i := 0; i < len(value); {
+		if value[i] == '$' && i+1 < len(value) {
+			if value[i+1] == '{' {
+				if j := strings.IndexByte(value[i+2:], '}'); j >= 0 {
+					name := value[i+2 : i+2+j]
+					if isVarName(name) {
+						if v, ok := vars[normalizeVarName(name)]; ok {
+							b.WriteString(substitute(v, vars, depth+1))
+							i = i + 2 + j + 1
+							continue
+						}
+					}
+				}
+			} else if isVarNameStart(value[i+1]) {
+				j := i + 1
+				for j < len(value) && isVarChar(value[j]) {
+					j++
+				}
+				name := value[i+1 : j]
+				if v, ok := vars[normalizeVarName(name)]; ok {
+					b.WriteString(substitute(v, vars, depth+1))
+					i = j
+					continue
+				}
+			}
+		}
+		b.WriteByte(value[i])
+		i++
+	}
+	return b.String()
+}
+
+// isVarNameStart reports whether r may start a variable name.
+func isVarNameStart(r byte) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+}
+
+// isVarChar reports whether r may appear in a variable name after the
+// first character.
+func isVarChar(r byte) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+}
+
+// modelFileBasename returns the file name of a path written with either
+// slash direction (e.g. "/home/yury/x/y.gguf" → "y.gguf",
+// "C:\Models\x\y.gguf" → "y.gguf"). A path with no separator is
+// returned unchanged.
+func modelFileBasename(path string) string {
+	if i := strings.LastIndexAny(path, `/\\`); i >= 0 {
+		return path[i+1:]
+	}
+	return path
 }
 
 // collectLevelValues gathers the tokens of a declared effort level
@@ -243,7 +391,7 @@ func parseFile(path string) (Info, error) {
 // script).
 func parseArgs(args []string) Info {
 	var info Info
-	applyFlags(args, &info)
+	applyFlags(args, &info, collectAssignments(strings.Join(args, " ")))
 	finalize(&info)
 	return info
 }
@@ -256,13 +404,14 @@ func parseArgs(args []string) Info {
 // uncommented occurrence wins.
 func parseLines(text string) Info {
 	var info Info
+	vars := collectAssignments(text)
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		line = strings.TrimLeft(line, " \t")
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		applyFlags(tokensBeforeComment(line), &info)
+		applyFlags(tokensBeforeComment(line), &info, vars)
 	}
 	finalize(&info)
 	return info
@@ -353,8 +502,10 @@ func splitLine(s string) ([]string, error) {
 }
 
 // applyFlags scans tokens for the llama-server flags of interest and
-// records the last occurrence of each in info.
-func applyFlags(tokens []string, info *Info) {
+// records the last occurrence of each in info — except the weights
+// file (-m / --model), which keeps the FIRST occurrence. vars holds the
+// script's variable assignments for simple parameter substitution.
+func applyFlags(tokens []string, info *Info, vars map[string]string) {
 	for i := 0; i < len(tokens); i++ {
 		name, val, hasVal := splitFlag(tokens[i])
 		// The level-list pseudo-flags carry a variable-length list
@@ -380,6 +531,28 @@ func applyFlags(tokens []string, info *Info) {
 			}
 		}
 		switch name {
+		case "-m", "--model":
+			// The weights file: the first occurrence wins (unlike every
+			// other flag). The value may be a variable reference (bash
+			// -m "$MODEL_PATH", PowerShell '-m', $modelPath) or a
+			// concatenation ("$D/UD-Q4_K_XL/$P-....gguf"); simple
+			// parameter substitution resolves it, and the endpoint
+			// reports only the file name (without a path).
+			if !info.modelFileSeen {
+				info.modelFileSeen = true
+				if hasVal {
+					resolved := substitute(val, vars, 0)
+					// Any unresolved placeholder (a variable the
+					// script never assigns) leaves the value untrusted:
+					// the file name cannot be derived, so report none.
+					if !strings.Contains(resolved, "$") {
+						if f := modelFileBasename(resolved); f != "" {
+							info.ModelFile = f
+						}
+					}
+				}
+			}
+			continue
 		case "-c", "--ctx-size":
 			if hasVal {
 				if n, err := strconv.Atoi(val); err == nil && n > 0 {

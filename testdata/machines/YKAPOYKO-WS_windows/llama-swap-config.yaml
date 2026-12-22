@@ -1,4 +1,6 @@
-# llama-swap-config_work.yaml — llama-swappy config for this Windows PC
+# llama-swap-config.yaml — llama-swappy config for this Windows PC
+# Model files: big multi-shard / Strata models live in C:\Models, small single-file
+# models in D:\Models. Every launcher in this directory must be referenced here.
 
 # Unload the model after 60 minutes of inactivity
 globalTTL: 3600
@@ -22,27 +24,47 @@ backup:
 
 
 models:
+  # UD-Q4_K_M on the single 3090 Ti, -c 167936, q8_0 KV; mmproj (vision) on the CPU
   qwen3.8-27b:
     name: "Qwen3.8-27B"
     cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-27b.ps1 -Port ${PORT}
     proxy: http://127.0.0.1:${PORT}
 
-  qwen3.8-27b-single:
-    name: "Qwen3.8-27B (single)"
-    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-27b_single.ps1 -Port ${PORT}
-    proxy: http://127.0.0.1:${PORT}
-
+  # Strata engine (not llama.cpp), Unsloth UD-IQ2_XS, 204800 ctx
   qwen3.8-flash-next:
     name: "Qwen3.8-Flash-Next"
+    enabled: false
     cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-flash-next_strata.ps1 -Port ${PORT}
     proxy: http://127.0.0.1:${PORT}
 
+  # Qwen4-35B-A3B — Strata 0.2.34 (engine strata-q4-lite 0.1.84 CUDA), Unsloth UD-Q4_K_XL,
+  # 262144 ctx, int8 KV (--kv-resident 32768), MTP drafter (--spec 3), pictures on the CPU
+  # (strata-vision, gpu false, 12 threads, 300 tokens), one request at a time, 3090 Ti only,
+  # n-gram (PLE) table read directly from the NVMe (STRATA_PLE_AUTO_RAM=0 in the launcher)
+  qwen4-35b-a3b:
+    name: "Qwen4-35B-A3B"
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen4-35b-a3b_strata.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  # Inkling 2 Mini — default: Project Maya engine maya-ik2 (not llama.cpp), Unsloth UD-Q4_K_XL,
+  # 262144 ctx, FP8 KV, drafter DSpark Q8_0 (--drafting auto), all experts resident in VRAM on the
+  # 3090 Ti (23.3 GB peak, ~1.26 GiB free), text only (no vision built), single sequence
   inkling-2-mini:
     name: "Inkling-2-Mini"
     cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_inkling-2-mini.ps1 -Port ${PORT}
     proxy: http://127.0.0.1:${PORT}
 
-  #qwen3.8-flash-next-iq4:
-  #  name: "Qwen3.8-Flash-Next IQ4"
-  #  cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_qwen3.8-flash-next_strata_iq4.ps1 -Port ${PORT}
-  #  proxy: http://127.0.0.1:${PORT}
+  # Inkling 2 Mini — backup: llama.cpp mainline (llama-server), same UD-Q4_K_XL file, 262144 ctx,
+  # q8_0 KV, dspark draft + mmproj on the 5060; 21.4 GB on the 3090 Ti (3.16 GiB free)
+  inkling-2-mini-llama:
+    name: "Inkling-2-Mini (llama.cpp)"
+    enabled: false
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_inkling-2-mini_llama.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}
+
+  # Q8_0, text only
+  ornith-1.5-9b:
+    name: "Ornith-1.5-9B"
+    enabled: false
+    cmd: powershell -NoProfile -ExecutionPolicy Bypass -File D:\Programs\Scripts\llamacpp\run_ornith-1.5-9b.ps1 -Port ${PORT}
+    proxy: http://127.0.0.1:${PORT}

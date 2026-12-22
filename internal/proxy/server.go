@@ -244,14 +244,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // omitted. Enabled always mirrors the config: true for an omitted or
 // `enabled: true` key, false for `enabled: false`.
 type modelInfo struct {
-	Key         string   `json:"key"`
-	Name        string   `json:"name"`
-	Enabled     bool     `json:"enabled"`
-	ContextSize int      `json:"contextSize,omitempty"`
-	Slots       int      `json:"slots,omitempty"`
-	MaxTokens   int      `json:"maxTokens,omitempty"`
-	Reasoning   *bool    `json:"reasoning,omitempty"`
-	Input       []string `json:"input"`
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	ContextSize int    `json:"contextSize,omitempty"`
+	Slots       int    `json:"slots,omitempty"`
+	MaxTokens   int    `json:"maxTokens,omitempty"`
+	Reasoning   *bool  `json:"reasoning,omitempty"`
+	// ModelFile is the file name (without a path) of the model's
+	// weights file, from the script's first -m / --model occurrence.
+	// Omitted when the script declares none or the value cannot be
+	// resolved.
+	ModelFile string   `json:"modelFile,omitempty"`
+	Input     []string `json:"input"`
 	// DefaultReasoningEffort is the effort level the run script sets
 	// as the server-side default (--reasoning-effort or
 	// --chat-template-kwargs); omitted when the script declares none.
@@ -342,6 +347,7 @@ func (s *Server) serveInfo(w http.ResponseWriter) {
 		mi.Slots = info.Slots
 		mi.Reasoning = info.Reasoning
 		mi.MaxTokens = inspect.MaxTokens(def.MaxTokens, info)
+		mi.ModelFile = info.ModelFile
 		mi.DefaultReasoningEffort = info.DefaultReasoningEffort
 		if s.caps != nil {
 			if c, ok := s.caps.Get(key, caps.CmdHash(def.Cmd)); ok {

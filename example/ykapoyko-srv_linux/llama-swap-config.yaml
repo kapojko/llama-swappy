@@ -1,0 +1,85 @@
+# ~/llama-swap-config.yaml
+
+# Automatically unload models after 60 minutes (3600 seconds) of inactivity
+globalTTL: 3600
+
+# Start assigning ports from 12390 (llama-server instances)
+startPort: 12390
+
+# Automatically reload model definitions when this file changes (default: true).
+# Only models are reloaded. globalTTL, startPort, monitor, poweroff, backup,
+# and this section require an application restart. You can also trigger the
+# same reload manually with POST /llama-swappy/reload, even when disabled here.
+reload:
+  enabled: true
+
+# Hardware monitor and logging
+monitor:
+  enabled: true
+  logDir: /home/yury/log/llama-swappy
+  interval: 5s
+  retentionDays: 7
+
+# Idle poweroff
+poweroff:
+  enabled: true
+  idleSeconds: 7200
+  command: /usr/bin/sudo -n /usr/bin/systemctl poweroff
+
+backup:
+  enabled: true
+  dir: /home/yury/src/llama-config    # mandatory when enabled; absolute path
+  #machineName: workpc             # optional; derived from host name + OS if omitted
+
+models:
+  qwen3.8-27b:
+    enabled: false
+    name: "Qwen3.8-27B"
+    # 'env' sets the variable, and the presence of ${PORT} satisfies the validator
+    cmd: env PORT=${PORT} /home/yury/run_qwen3.8-27b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  daisyrose-27b:
+    name: "DaisyRose-27B"
+    cmd: env PORT=${PORT} /home/yury/run_daisyrose-27b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  ornith-1.5-9b:
+    name: "Ornith-1.5-9B"
+    cmd: env PORT=${PORT} /home/yury/run_ornith-1.5-9b.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  ling-3.0-tiny-np8:
+    name: "Ling-3.0-tiny (np8)"
+    cmd: env PORT=${PORT} /home/yury/run_ling-3.0-tiny_np8.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  swift-1.5-qwen3.8-flash-next:
+    name: "Swift 1.5 Qwen3.8-Flash-Next"
+    cmd: env PORT=${PORT} /home/yury/run_swift-1.5-qwen3.8-flash-next_strata.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  qwen4-35b-a3b:
+    enabled: true
+    name: "Qwen4-35B-A3B"
+    loadTimeout: 10m
+    cmd: env PORT=${PORT} /home/yury/run_qwen4-35b-a3b_strata.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  # Inkling-2-Mini (Project Maya maya-ik2 engine, not llama.cpp): Unsloth UD-Q4_K_XL, 262144 ctx, FP8 KV,
+  # DSpark drafter Q8_0 + prompt lookup, two-GPU expert split (all experts in VRAM), text only, thinking high
+  inkling-2-mini:
+    enabled: true
+    name: "Inkling-2-Mini"
+    cmd: env PORT=${PORT} /home/yury/run_inkling-2-mini.sh
+    proxy: http://127.0.0.1:${PORT}
+
+  # NemoChonk-Nano-95B-A7B-Preview (Strata native nemochonk engine, strata-nemochonk 0.1.90 / Strata 0.2.38): unsloth
+  # UD-Q4_K_XL (2 shards, MXFP4 experts), 262144 ctx, KV q8_0, MTP depth 2, mmproj-BF16 on demand,
+  # peer-direct (7800 XT primary + 7600 XT peer expert tier: 50.2 % of experts in VRAM, 31 GiB in RAM),
+  # thinking default high; measured pp 462-623 / tg 53-63 t/s across 4k..252k depth
+  nemochonk-nano-95b-a7b-preview:
+    enabled: true
+    name: "NemoChonk-Nano-95B-A7B-Preview"
+    cmd: env PORT=${PORT} /home/yury/run_nemochonk-nano-95b-a7b-preview_strata.sh
+    proxy: http://127.0.0.1:${PORT}

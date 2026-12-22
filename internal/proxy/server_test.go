@@ -411,7 +411,7 @@ func TestInfoEndpointNoModelLoaded(t *testing.T) {
 	infos := map[string]inspect.Info{
 		// ContextSize is already per-request (total / slots) and Slots
 		// is as parsed from the run script by internal/inspect.
-		"m1": {ContextSize: 36864, Slots: 4, Reasoning: boolPtr(true), Vision: boolPtr(true)},
+		"m1": {ContextSize: 36864, Slots: 4, Reasoning: boolPtr(true), Vision: boolPtr(true), ModelFile: "model-Q8_0.gguf"},
 		// m2 has no entry: its script failed to parse at startup.
 	}
 	srv, _, _ := newTestServer(t, be, time.Minute, infos)
@@ -456,6 +456,9 @@ func TestInfoEndpointNoModelLoaded(t *testing.T) {
 	if m1["reasoning"] != true {
 		t.Errorf("m1.reasoning = %v, want true", m1["reasoning"])
 	}
+	if m1["modelFile"] != "model-Q8_0.gguf" {
+		t.Errorf("m1.modelFile = %v, want model-Q8_0.gguf", m1["modelFile"])
+	}
 	if got, ok := m1["input"].([]any); !ok || len(got) != 2 || got[0] != "text" || got[1] != "image" {
 		t.Errorf("m1.input = %v, want [text image] (image reader declared)", m1["input"])
 	}
@@ -469,6 +472,10 @@ func TestInfoEndpointNoModelLoaded(t *testing.T) {
 	// field is always present.
 	if got, ok := m2["input"].([]any); !ok || len(got) != 1 || got[0] != "text" {
 		t.Errorf("m2.input = %v, want [text]", m2["input"])
+	}
+	// m2 has no weights file: modelFile is omitted.
+	if _, present := m2["modelFile"]; present {
+		t.Errorf("m2.modelFile = %v, want omitted (parse failed)", m2["modelFile"])
 	}
 }
 

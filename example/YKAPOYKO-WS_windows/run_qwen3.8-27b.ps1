@@ -1,4 +1,6 @@
-# run_qwen3.8-27b.ps1 — llama-server launcher for llama-swappy (RTX 3090 + 5060)
+# run_qwen3.8-27b.ps1 — llama-server launcher for llama-swappy (single RTX 3090 Ti)
+# Text + vision: the mmproj encoder runs on the CPU (--no-mmproj-offload), so the whole
+# 3090 Ti VRAM budget stays with the 27B model and its KV cache. The 5060 is not used.
 param(
     [int]$Port = 12380
 )
@@ -6,21 +8,23 @@ param(
 # Enforce offline mode so HF never attempts a re-download
 $env:HF_HUB_OFFLINE = '1'
 
-# $modelPath = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-IQ4_XS.gguf\Qwen3.8-27B-UD-IQ4_XS.gguf'
-# $modelPath  = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_M.gguf\Qwen3.8-27B-UD-Q4_K_M.gguf'
-$modelPath = 'C:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_M.gguf'
-# $mmprojPath = 'D:\Models\unsloth--Qwen3.8-27B-GGUF\mmproj-BF16.gguf'
+$modelPath  = 'C:\Models\unsloth--Qwen3.8-27B-GGUF\Qwen3.8-27B-UD-Q4_K_M.gguf'
+$mmprojPath = 'C:\Models\unsloth--Qwen3.8-27B-GGUF\mmproj-BF16.gguf'
 $serverBin  = 'D:\Github\llama.cpp\build\bin\Release\llama-server.exe'
 
 if (-not (Test-Path -PathType Leaf $modelPath)) {
     Write-Error "Model file not found (or is a directory): $modelPath"
     exit 1
 }
+if (-not (Test-Path -PathType Leaf $mmprojPath)) {
+    Write-Error "Multimodal projector not found: $mmprojPath"
+    exit 1
+}
 
 # See https://www.reddit.com/r/LocalLLM/comments/1vs9pwo/my_local_devagent_setup_qwen3827b_on_a_single_rtx/
 $serverArgs = @(
     '-m', $modelPath
-    # '-mm', $mmprojPath
+    '-mm', $mmprojPath
 
     '--host', '127.0.0.1'
     '--port', $Port
@@ -29,8 +33,8 @@ $serverArgs = @(
     '-sm', 'none' # Split mode off
     '-mg', '0' # Main GPU
     '--kv-offload'                       # offload all KV to GPU
-    # '--mmproj-offload'
-    # '-mmdev', 'CUDA1'
+    '--no-mmproj-offload'                # vision encoder stays in RAM: 0 MiB VRAM, image
+                                         # prefill runs on the CPU (see the header)
     '--fit', 'off'
     '-fa', 'on'  # flash attention
 

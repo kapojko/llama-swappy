@@ -71,7 +71,8 @@ GET /llama-swappy/info
       "input": ["text", "image"],
       "defaultReasoningEffort": "high",
       "reasoningEffortLevels": ["none", "low", "high", "xhigh"],
-      "reasoningEffortRejected": ["minimal", "medium", "max"]
+      "reasoningEffortRejected": ["minimal", "medium", "max"],
+      "modelFile": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
     }
   ]
 }
@@ -96,7 +97,17 @@ GET /llama-swappy/info
   `maxTokens` from an optional per-model `maxTokens` config value, else
   the script's `--max-tokens`, else `contextSize` (the whole per-request
   context; how much of it a response may use is left to the client,
-  which reserves room for the prompt).
+  which reserves room for the prompt), and
+  `modelFile` from the first `-m`/`--model` occurrence in the run
+  script (or in the `cmd` line when there is no wrapper script):
+  the value is resolved through the script's literal variable
+  assignments (bash `VAR="..."`, PowerShell `$VAR = '...'`, recursively,
+  with command substitutions left literal), and only the file name (the
+  part after the last `/` or `\`) is reported, so it identifies the
+  weights file regardless of where it lives. The first occurrence wins
+  (later occurrences are ignored), and the field is omitted when the
+  script declares no `-m`/`--model`, the value cannot be resolved (a
+  variable the script never assigns), or the resolved value is empty.
   Because llama-server divides the total `-c` value equally among the
   parallel slots, `contextSize` is the per-request context (total
   divided by `slots`); without `-np` llama-server's own default applies
@@ -461,9 +472,11 @@ reported as `model exited unexpectedly` because the crash watcher only sees
 the shell. With `exec` the server replaces the shell and becomes exactly the
 process llama-swappy started, watched and signals.
 
-Templates: `example/run_daisyrose-27b.sh` and
-`example/run_qwen4-35b-a3b.sh` (llama-server, one slot, vision).
-`example/llama-swap-config.yaml` shows how to reference them.
+Templates and live configs live per machine in `example/<machine>/`
+(e.g. `example/ykapoyko-srv_linux/`, `example/YKAPOYKO-WS_windows/`,
+`example/DESKTOP-7BKBA4E_windows/`): `llama-swap-config.yaml`, the
+`run_*` scripts it references, and the `llama-swap-config.yaml` that
+shows how to reference them.
 
 ### Running under systemd (Linux)
 
@@ -503,7 +516,7 @@ cmd: powershell -NoProfile -ExecutionPolicy Bypass -File C:\run\run_qwen3.8-27b.
 ```
 
 The script declares `param([int]$Port = 12380)` and receives llama-swappy's
-assigned port as `-Port`; see `example/run_qwen3.8-27b.ps1` for the template
+assigned port as `-Port`; see a `run_*.ps1` in `example/YKAPOYKO-WS_windows/` for the template
 (it also shows the `--reasoning-effort` / `--chat-template-kwargs` flags
 llama-swappy parses for `defaultReasoningEffort`).
 Do not hardcode the port in the script: it collides with the port
@@ -531,10 +544,17 @@ llama-swappy-metadata -c 115000 -np 1
 
 Keep these values in sync with what the runner actually uses — they are
 declarations, not settings. Flag values in such hint lines must be literal
-numbers; anything the real script also sets explicitly is overridden by the
-last uncommented occurrence in the script. A hint line can also declare an
-image reader when the real flag lives in the runner's own config, e.g.
-`llama-swappy-metadata --vision` for Strata or
+values (numbers, the `--vision` flag, the model file path); anything the
+real script also sets explicitly is overridden by the last uncommented
+occurrence in the script — except `-m`/`--model`, where the FIRST
+occurrence wins (it is the weights file declaration). A hint line can
+also declare the weights file when the runner's config hides the model
+path, e.g. `llama-swappy-metadata -m "/path/to/model-UD-Q4_K_XL.gguf"`
+(or `-m "$MODEL_PATH"` with the variable assigned in the script): the
+value is resolved through the script's literal variable assignments and
+only the file name (without the path) is reported as `modelFile`. A hint
+line can also declare an image reader when the real flag lives in the
+runner's own config, e.g. `llama-swappy-metadata --vision` for Strata or
 `llama-swappy-metadata -mm "$MMPROJ"` for llama-server.
 
 Runners without a `/props`-style capability report (e.g. Strata) can
@@ -551,8 +571,9 @@ comma- or space-separated; unknown tokens are dropped with a warning and
 the declaration order is kept (list them lowest to highest). The lists
 are reported as `reasoningEffortLevels` / `reasoningEffortRejected` and
 take precedence over the probed caps (see above); see
-`example/run_qwen4-35b-a3b_strata.sh` and
-`example/run_inkling-2-mini_strata.sh` for complete examples.
+`example/ykapoyko-srv_linux/run_qwen4-35b-a3b.sh` (Strata) and
+`example/ykapoyko-srv_linux/run_inkling-2-mini.sh` (Maya) for complete
+examples.
 
 ## Behavior
 

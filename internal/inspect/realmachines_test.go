@@ -37,6 +37,10 @@ type wantModel struct {
 	// lines); nil when the script declares none.
 	levels   []string
 	rejected []string
+	// modelFile is the weights file name (without a path) declared by
+	// the script's first -m / --model occurrence; "" when none is
+	// declared (e.g. Windows Strata scripts without a -m hint line).
+	modelFile string
 }
 
 func wantBool(b bool) *bool { return &b }
@@ -45,81 +49,107 @@ var machineExpectations = map[string]map[string]wantModel{
 	"DESKTOP-7BKBA4E_windows": {
 		"ornith-1.5-9b": {
 			contextSize: 106496, slots: 1, reasoning: wantBool(true),
-			vision: nil, effort: "", // --no-mmproj, no effort flag
+			vision: nil, effort: "",
+			modelFile: "Ornith-1.5-9B-Q4_K_M.gguf",
+		},
+		"inkling-2-mini": {
+			// No --reasoning flag in the script (chat template carries it).
+			contextSize: 32768, slots: 1, reasoning: nil,
+			vision: nil, effort: "",
+			modelFile: "Inkling-2-Mini-UD-Q2_K_XL.gguf",
 		},
 	},
 	"ykapoyko-srv_linux": {
 		"qwen3.8-27b": { // enabled: false, still parsed
 			contextSize: 131072, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "medium",
+			modelFile: "Qwen3.8-27B-UD-Q3_K_XL.gguf",
 		},
 		"daisyrose-27b": {
 			contextSize: 131072, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "medium",
-		},
-		"qwen4-35b-a3b": {
-			contextSize: 262144, slots: 1, reasoning: wantBool(true),
-			vision: wantBool(true), effort: "high",
+			modelFile: "DaisyRose-27B-Q3_K_XL.gguf",
 		},
 		"ornith-1.5-9b": {
 			contextSize: 147456, slots: 1, reasoning: wantBool(true),
 			vision: nil, effort: "",
-		},
-		"swift-1.5-qwen3.8-27b": { // enabled: false, still parsed
-			contextSize: 114688, slots: 1, reasoning: wantBool(true),
-			vision: nil, // --no-mmproj
-			effort: "medium",
+			modelFile: "Ornith-1.5-9B-Q8_0.gguf",
 		},
 		"ling-3.0-tiny-np8": {
 			// -c 196608 over -np 8 slots -> 24576 per request;
 			// "--reasoning auto" is not an on/off value, so it is not derived.
 			contextSize: 24576, slots: 8, reasoning: nil,
 			vision: nil, effort: "",
-		},
-		"nemotron-3.5-bolt-74b-a9b": {
-			contextSize: 131072, slots: 1, reasoning: nil,
-			vision: wantBool(true), effort: "",
+			modelFile: "Ling-3.0-tiny-Q8_0.gguf",
 		},
 		"swift-1.5-qwen3.8-flash-next": {
 			// Strata: metadata comes from the ': ...' no-op hint lines.
 			contextSize: 131072, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "",
+			modelFile: "Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+		},
+		"qwen4-35b-a3b": {
+			// Strata: level lists from the pseudo-flag hint lines.
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: wantBool(true), effort: "high",
+			levels:    []string{"low", "high", "xhigh"},
+			rejected:  []string{"minimal", "medium", "max"},
+			modelFile: "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
 		},
 		"inkling-2-mini": {
-			// Strata: the effort level lists come from the
-			// --llama-swappy-reasoning-effort-levels hint line; the
-			// engine cannot read pictures, so no --vision hint.
-			contextSize: 131072, slots: 1, reasoning: wantBool(true),
-			vision: nil, effort: "medium",
-			levels: []string{"none", "minimal", "low", "medium", "high", "max"},
+			// Maya: metadata from the hint lines; Maya cannot read
+			// pictures, so no --vision hint.
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: nil, effort: "high",
+			levels:    []string{"none", "minimal", "low", "medium", "high", "max"},
+			modelFile: "Inkling-2-Mini-UD-Q4_K_XL.gguf",
 		},
-		"qwen4-35b-a3b-strata": {
-			// Strata: level lists from the pseudo-flag hint lines.
+		"nemochonk-nano-95b-a7b-preview": {
+			// Strata native nemochonk engine: hint lines, the weights
+			// file is the first -m occurrence (literal hint line beats
+			// the later --model below with $D/$P variables).
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: wantBool(true), effort: "high",
+			levels:    []string{"low", "high", "max"},
+			modelFile: "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+		},
+	},
+	"YKAPOYKO-WS_windows": {
+		"qwen3.8-27b": {
+			contextSize: 167936, slots: 1, reasoning: wantBool(true),
+			vision: wantBool(true), effort: "medium",
+			modelFile: "Qwen3.8-27B-UD-Q4_K_M.gguf",
+		},
+		"qwen3.8-flash-next": {
+			// Strata: metadata from the llama-swappy-metadata hint line.
+			// No -m hint yet (Windows scripts are updated later).
+			contextSize: 204800, slots: 1, reasoning: wantBool(true),
+			vision: wantBool(true), effort: "",
+		},
+		"qwen4-35b-a3b": {
+			// Strata: metadata from the hint line; no -m hint yet.
 			contextSize: 262144, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "high",
 			levels:   []string{"low", "high", "xhigh"},
 			rejected: []string{"minimal", "medium", "max"},
 		},
-	},
-	"YKAPOYKO-WS_windows": {
-		"qwen3.8-27b": {
-			contextSize: 212992, slots: 1, reasoning: wantBool(true),
-			vision: wantBool(true), effort: "medium",
-		},
-		"qwen3.8-27b-single": {
-			contextSize: 167936, slots: 1, reasoning: wantBool(true),
-			vision: nil, // mmproj lines commented out
-			effort: "medium",
-		},
-		"qwen3.8-flash-next": {
-			// Strata: metadata comes from the llama-swappy-metadata hint line.
-			contextSize: 204800, slots: 1, reasoning: wantBool(true),
-			vision: wantBool(true), effort: "",
-		},
 		"inkling-2-mini": {
-			// Effort comes from llama-server's own --reasoning-effort flag.
+			// Maya: hint line; Maya cannot read pictures, no --vision
+			// hint. No -m hint yet.
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: nil, effort: "high",
+			levels: []string{"none", "minimal", "low", "medium", "high", "max"},
+		},
+		"inkling-2-mini-llama": {
+			// llama.cpp variant (disabled): -m from the $serverArgs.
 			contextSize: 262144, slots: 1, reasoning: wantBool(true),
 			vision: wantBool(true), effort: "medium",
+			modelFile: "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+		},
+		"ornith-1.5-9b": { // enabled: false, still parsed
+			contextSize: 262144, slots: 1, reasoning: wantBool(true),
+			vision: nil, effort: "",
+			modelFile: "Ornith-1.5-9B-Q8_0.gguf",
 		},
 	},
 }
@@ -127,21 +157,30 @@ var machineExpectations = map[string]map[string]wantModel{
 // TestRealMachineScriptsParse parses every model of every real-machine
 // fixture config and compares the derived metadata with the table.
 func TestRealMachineScriptsParse(t *testing.T) {
-	root := filepath.Join("..", "..", "testdata", "machines")
+	checkMachineConfigs(t, filepath.Join("..", "..", "testdata", "machines"), machineExpectations)
+}
+
+// checkMachineConfigs parses every model of every machine config found
+// directly under root (<machine>/llama-swap-config.yaml) and checks the
+// metadata against want. Every run_* script in a machine directory must
+// be referenced by the config, so a newly added script cannot slip
+// through untested.
+func checkMachineConfigs(t *testing.T, root string, want map[string]map[string]wantModel) {
+	t.Helper()
 	machines, err := os.ReadDir(root)
 	if err != nil {
 		t.Fatalf("read %s: %v", root, err)
 	}
-	if len(machines) != len(machineExpectations) {
+	if len(machines) != len(want) {
 		t.Fatalf("%s holds %d machines, want %d (fixture and table out of sync)",
-			root, len(machines), len(machineExpectations))
+			root, len(machines), len(want))
 	}
 	for _, md := range machines {
 		if !md.IsDir() {
 			continue
 		}
 		machine := md.Name()
-		wantModels, ok := machineExpectations[machine]
+		wantModels, ok := want[machine]
 		if !ok {
 			t.Errorf("machine %q: no expectations table entry", machine)
 			continue
@@ -222,6 +261,10 @@ func TestRealMachineScriptsParse(t *testing.T) {
 			if !slices.Equal(info.DeclaredReasoningEffortRejected, want.rejected) {
 				t.Errorf("machine %q model %q: DeclaredReasoningEffortRejected = %v, want %v",
 					machine, key, info.DeclaredReasoningEffortRejected, want.rejected)
+			}
+			if info.ModelFile != want.modelFile {
+				t.Errorf("machine %q model %q: ModelFile = %q, want %q",
+					machine, key, info.ModelFile, want.modelFile)
 			}
 		}
 		// Every run script in the fixture directory must be referenced by

@@ -29,7 +29,7 @@ function llama-swappy-metadata {}
 $env:HF_HUB_OFFLINE = '1'
 
 # Paths
-$modelPath = 'D:\Models\Ornith-1.5-9B-GGUF\Ornith-1.5-9B-Q4_K_M.gguf'
+$modelPath = 'D:\Models\ornith-ai--Ornith-1.5-9B-GGUF\Ornith-1.5-9B-Q4_K_M.gguf'
 $serverBin = 'D:\Github\llama.cpp\build\bin\Release\llama-server.exe'
 
 # Check if model exists

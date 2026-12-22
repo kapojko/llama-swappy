@@ -44,6 +44,9 @@ func inspectModels(log *slog.Logger, cfg *config.Config) map[string]inspect.Info
 		if info.DefaultReasoningEffort != "" {
 			attrs = append(attrs, "defaultReasoningEffort", info.DefaultReasoningEffort)
 		}
+		if info.ModelFile != "" {
+			attrs = append(attrs, "modelFile", info.ModelFile)
+		}
 		if len(info.DeclaredReasoningEffortLevels) > 0 {
 			attrs = append(attrs, "reasoningEffortLevels", info.DeclaredReasoningEffortLevels)
 		}

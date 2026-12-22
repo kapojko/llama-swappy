@@ -593,3 +593,159 @@ func TestInspectDeclaredReasoningEffortLists(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectModelFileBashVariable(t *testing.T) {
+	// -m with a variable value: resolved through the script's assignments.
+	script := "#!/bin/bash\n" +
+		"MODEL_PATH=\"/mnt/data/models/unsloth--X-GGUF/model-Q8_0.gguf\"\n" +
+		"exec llama-server -m \"$MODEL_PATH\" -c 4096\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect("env PORT=${PORT} "+path, 12390)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "model-Q8_0.gguf" {
+		t.Errorf("ModelFile = %q, want model-Q8_0.gguf", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileNestedVariable(t *testing.T) {
+	// A value that itself references another variable: recursion.
+	script := "#!/bin/bash\n" +
+		"MDIR=\"/mnt/data/models/unsloth--X-GGUF\"\n" +
+		"MODEL_PATH=\"$MDIR/UD-Q3_K_XL/model-00001-of-00002.gguf\"\n" +
+		"exec llama-server -m \"$MODEL_PATH\"\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "model-00001-of-00002.gguf" {
+		t.Errorf("ModelFile = %q, want model-00001-of-00002.gguf", info.ModelFile)
+	}
+}
+
+func TestInspectModelFilePowerShellVariable(t *testing.T) {
+	// PowerShell: '-m', $modelPath — the assignment is $modelPath = '...'.
+	ps1 := "#!\r\n" +
+		"$modelPath = 'C:\\Models\\unsloth--X-GGUF\\model-UD-Q4_K_M.gguf'\r\n" +
+		"$serverArgs = @(\r\n" +
+		"    '-m', $modelPath\r\n" +
+		"    '-c', '8192'\r\n" +
+		")\r\n" +
+		"& llama-server @serverArgs\r\n"
+	path := writeFile(t, "run.ps1", ps1)
+	info, err := Inspect("powershell -File "+path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "model-UD-Q4_K_M.gguf" {
+		t.Errorf("ModelFile = %q, want model-UD-Q4_K_M.gguf", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileFirstWins(t *testing.T) {
+	// The FIRST -m / --model occurrence wins (unlike every other flag).
+	// The second occurrence is a variable value that would resolve to a
+	// different file - it must be ignored.
+	script := "#!/bin/bash\n" +
+		"D=\"/mnt/data/models/unsloth--X-GGUF\"\n" +
+		"P=\"model-A\"\n" +
+		": -m \"/mnt/data/models/unsloth--X-GGUF/literal.gguf\"\n" +
+		"exec engine --model \"$D/sub/$P-b.gguf\"\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "literal.gguf" {
+		t.Errorf("ModelFile = %q, want literal.gguf (first occurrence wins)", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileFirstWinsBothForms(t *testing.T) {
+	// The outcome is the same whether the first occurrence is -m or --model.
+	ps1 := "#!\r\n" +
+		// commented-out -m must be ignored
+		"# -m commented.gguf\r\n" +
+		"--model 'D:\\Models\\first.gguf'\r\n" +
+		"-m 'D:\\Models\\second.gguf'\r\n"
+	path := writeFile(t, "run.ps1", ps1)
+	info, err := Inspect("powershell -File "+path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "first.gguf" {
+		t.Errorf("ModelFile = %q, want first.gguf (first occurrence wins)", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileEqualsForm(t *testing.T) {
+	script := "#!/bin/bash\nexec llama-server --model=/models/file-Q8_0.gguf -c 4096\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "file-Q8_0.gguf" {
+		t.Errorf("ModelFile = %q, want file-Q8_0.gguf", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileUnresolvedVariable(t *testing.T) {
+	// A variable that was never assigned (or can't be statically resolved)
+	// leaves the value literal; the file name cannot be derived -> empty.
+	script := "#!/bin/bash\n" +
+		"exec llama-server -m \"$UNKNOWN_VAR/models/model.gguf\"\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "" {
+		t.Errorf("ModelFile = %q, want empty (unresolvable)", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileNoWeightsFlag(t *testing.T) {
+	script := "#!/bin/bash\nexec llama-server -c 4096\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "" {
+		t.Errorf("ModelFile = %q, want empty (no -m)", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileLiteralHintLine(t *testing.T) {
+	// Strata-style hint line: the literal weights file declared as a
+	// no-op argument.
+	script := "#!/bin/bash\n" +
+		": -c 262144 -np 1\n" +
+		": -m \"/mnt/data/models/unsloth--X-GGUF/UD-IQ4_XS/model-00001-of-00002.gguf\"\n" +
+		"exec engine --model \"$D/other.gguf\"\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "model-00001-of-00002.gguf" {
+		t.Errorf("ModelFile = %q, want model-00001-of-00002.gguf (hint line first)", info.ModelFile)
+	}
+}
+
+func TestInspectModelFileWindowsPathBasename(t *testing.T) {
+	// The basename must work for Windows paths written in either direction.
+	script := "#!/bin/bash\n" +
+		"exec llama-server -m \"C:\\\\Models\\\\unsloth--X-GGUF\\\\model-Q4_K_M.gguf\"\n"
+	path := writeFile(t, "run.sh", script)
+	info, err := Inspect(path, 0)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.ModelFile != "model-Q4_K_M.gguf" {
+		t.Errorf("ModelFile = %q, want model-Q4_K_M.gguf", info.ModelFile)
+	}
+}

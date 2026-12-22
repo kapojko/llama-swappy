@@ -3,6 +3,9 @@
 # Strata Swift 1.5 Qwen3.8-Flash-Next IQ3_XXS (v0.2.19 / engine 0.1.65, gfx1101+gfx1102, ~/Strata)
 # context/slots for llama-swappy's script parser (Strata does not split context between slots):
 : -c 131072 -np 1
+# llama-swappy metadata hint: the model's real weights file (Strata reads it through
+#   ~/Strata/terminal/strata-swift-iq3_xxs.json); first -m occurrence in this file wins
+: -m "/mnt/data/models/ukisai--Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
 : --reasoning
 # llama-swappy metadata hint: the real --vision flag lives in strata-swift-iq3_xxs.json
 : --vision

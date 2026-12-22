@@ -3,6 +3,9 @@
 # Strata Qwen4-35B-A3B UD-IQ4_XS (Strata 0.2.29, engine strata-q4-lite 0.1.76, ONE card: RX 7800 XT)
 # context/slots for llama-swappy's script parser (Strata does not split context between slots):
 : -c 262144 -np 1
+# llama-swappy metadata hint: the model's real weights file (Strata reads a pack/trunk view
+#   built from it, see strata-qwen4-35b-a3b-ud-iq4_xs.json); first -m occurrence wins
+: -m "/mnt/data/models/unsloth--Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 # llama-swappy metadata hints: declarations only, they do not change what Strata runs.
 #   reasoning ................. the model thinks (config: "effort": "high", "thinking": "on")
 #   --reasoning-effort ........ the level the server uses when a client names none (setup: effort high)
